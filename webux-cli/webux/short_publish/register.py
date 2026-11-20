@@ -877,12 +877,10 @@ async def reupload(req: ReuploadRequest):
             status_code=400,
             detail="No generated title in the meta log; use Resume to generate it first.",
         )
+    # Step 4 (upload) is what we're redoing via re-upload, so we don't require it
+    # to already be completed. Steps 0-3 must be done (ensured by the final_video
+    # check above), and the upload step will be re-executed for the target channel.
     completed = set(meta.get("completed_steps", []))
-    if 4 not in completed:
-        raise HTTPException(
-            status_code=400,
-            detail="This video has not been uploaded yet; use Publish or Resume instead.",
-        )
 
     pub = _load_publish_cfg(target)
     description, raw = _rebuild_description(meta, target)
