@@ -28,6 +28,7 @@ short_publish = "webux.short_publish.register:register"
 long_publish = "webux.long_publish.register:register"
 storyboard = "webux.storyboard.register:register"
 voiceboard = "webux.voiceboard.register:register"
+usage = "webux.usage.register:register"
 charisma = "webux.charisma.register:register"
 soundlab = "webux.soundlab.register:register"
 
@@ -44,6 +45,7 @@ packages = [
     "webux.long_publish",
     "webux.storyboard",
     "webux.voiceboard",
+    "webux.usage",
     "webux.charisma",
     "webux.soundlab",
     "commands",

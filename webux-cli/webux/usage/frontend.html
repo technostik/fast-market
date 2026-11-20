@@ -1,0 +1,282 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Usage</title>
+  <style>
+    /* Theme vars (:root) are injected by the webux hub (see /theme.css).
+       Do not redeclare :root here — use var(--*) only. */
+    body { margin:0; padding:0; background:var(--bg); color:var(--text);
+           font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }
+    .wrap { max-width:900px; margin:0 auto; padding:12px; }
+    h1 { margin:0 0 12px; font-size:20px; }
+    .stats-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:12px; margin-bottom:20px; }
+    .stat-card { background:var(--bg-secondary); border:1px solid var(--border);
+                 border-radius:8px; padding:12px; text-align:center; }
+    .stat-card .label { font-size:12px; color:var(--text-dim); margin-bottom:4px; }
+    .stat-card .value { font-size:24px; font-weight:bold; color:var(--text); }
+    .stat-card .subtitle { font-size:11px; color:var(--text-dim); margin-top:4px; }
+    .window-selector { margin-bottom:16px; }
+    .window-selector button { margin-right:4px; padding:6px 12px; font-size:12px; }
+    .window-selector button.active { background:var(--accent); color:var(--bg); }
+    .table-container { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; min-width:600px; }
+    th, td { padding:8px 12px; text-align:left; border-bottom:1px solid var(--border); }
+    th { background:var(--bg-secondary); position:sticky; top:0; font-size:12px; }
+    .sortable { cursor:pointer; user-select:none; }
+    .sortable:hover { color:var(--link); }
+    .sparkline { width:50px; height:16px; font-size:10px; }
+    .no-data { padding:20px; text-align:center; color:var(--text-dim); }
+    .spinner {
+      width: 40px; height: 40px;
+      border: 4px solid var(--bg-secondary);
+      border-top: 4px solid var(--accent);
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin: 20px auto;
+    }
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>LLM Quota Usage</h1>
+
+    <div class="window-selector">
+      <button class="active" data-window="7">7d</button>
+      <button data-window="30">30d</button>
+      <button data-window="90">90d</button>
+      <button data-window="180">180d</button>
+    </div>
+
+    <div class="stats-grid" id="statsGrid">
+      <!-- Stat cards will be populated by JS -->
+    </div>
+
+    <div class="table-container">
+      <table id="usageTable">
+        <thead>
+          <tr>
+            <th class="sortable" data-sort="model">Model</th>
+            <th class="sortable" data-sort="daily">Daily</th>
+            <th class="sortable" data-sort="weekly">Weekly</th>
+            <th class="sortable" data-sort="latest">Latest</th>
+            <th class="sortable" data-sort="sparkline">7d Sparkline</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <div class="no-data" id="noData">No quota data available</div>
+    </table>
+    
+    <!-- Loading spinner -->
+    <div id="spinner" class="spinner" style="display:none;"></div>
+  </div>
+
+<script>
+let currentWindow = '90';
+let allData = [];
+let windowFilter = '90d'; // Applied filter for display
+let isLoading = true;
+
+// Window selector
+document.querySelectorAll('.window-selector button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.window-selector button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentWindow = btn.dataset.window;
+    windowFilter = btn.dataset.window + 'd';
+    renderTable(allData);
+    renderSparklines(allData);
+    renderStats(allData);
+  });
+});
+
+// Format bytes/tokens into human readable
+function formatTokens(n) {
+  if (n === null || n === undefined || isNaN(n)) return '—';
+  if (n >= 1000000000) return (n / 1000000000).toFixed(1) + 'B';
+  if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
+  return n.toString();
+}
+
+// Format number with K/M suffix
+function formatNumber(n) {
+  if (n === null || n === undefined || isNaN(n)) return '—';
+  if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
+  return n.toString();
+}
+
+// Show/hide loading spinner
+function setLoading(loading) {
+  const spinner = document.getElementById('spinner');
+  const noData = document.getElementById('noData');
+  isLoading = loading;
+  if (spinner) spinner.style.display = loading ? 'block' : 'none';
+  if (noData) noData.style.display = loading ? 'none' : 'block';
+}
+
+// Fetch quota data with loading state
+async function fetchUsageData() {
+  setLoading(true);
+  const r = await fetch('/api/usage/summary').catch(() => null);
+  setLoading(false);
+  if (!r || !r.ok) return {};
+  return await r.json();
+}
+
+// Render stat cards
+function renderStats(data) {
+  const grid = document.getElementById('statsGrid');
+  if (!grid) return;
+
+  const mostUsed = data.most_used || {};
+  const dailyTokens = data.total_daily || 0;
+  const weeklyTokens = data.total_weekly || 0;
+  const modelName = mostUsed.name || 'N/A';
+  const modelTokens = mostUsed.daily_tokens || 0;
+  const weeklyTokensVal = mostUsed.weekly_tokens || 0;
+  const models = data.models || [];
+
+  let html = `
+    <div class="stat-card">
+      <div class="label">Total Daily</div>
+      <div class="value">${formatNumber(dailyTokens)}</div>
+      <div class="subtitle">tokens</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Total Weekly</div>
+      <div class="value">${formatNumber(weeklyTokens)}</div>
+      <div class="subtitle">tokens</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Most Used Model</div>
+      <div class="value">${modelName}</div>
+      <div class="subtitle">${formatTokens(modelTokens)} tokens today</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Latest Usage</div>
+      <div class="value">${formatTokens(modelTokens)}</div>
+      <div class="subtitle">tokens</div>
+    </div>
+  `;
+  // Add total models count if available
+  if (models && models.length > 0) {
+    html += `<div class="stat-card"><div class="label">Total Models</div><div class="value">${models.length}</div><div class="subtitle">tracked</div></div>`;
+  }
+  grid.innerHTML = html;
+}
+
+// Render table
+function renderTable(data) {
+  const tbody = document.querySelector('#usageTable tbody');
+  if (!tbody) return;
+
+  // 'data' here is 'allData' from init(), which is either:
+  // - data.models (list of 49 model objects with name, daily_tokens, weekly_tokens, usage)
+  // - data.raw.daily (list of 182 raw ccusage entries)
+  // Determine which format we have and extract table rows accordingly
+  let tableData = [];
+
+  // Check if data is in "models" format (objects with name/daily_tokens/etc)
+  if (data && data.length > 0 && data[0] && data[0].name) {
+    // Format 1: Already-extracted model objects (from data.models)
+    tableData = data;
+  } else if (data && data.length > 0 && data[0] && data[0].modelBreakdowns) {
+    // Format 2: Raw ccusage daily entries (from data.raw.daily)
+    tableData = data.filter((entry) => entry && entry.modelBreakdowns).map((entry) => {
+      const modelBreakdowns = entry.modelBreakdowns || [];
+      if (modelBreakdowns.length === 0) return null;
+      const primaryMB = modelBreakdowns[0];
+      const modelName = primaryMB.modelName || 'N/A';
+      const tokens = primaryMB.outputTokens || primaryMB.tokens || 0;
+      const weeklyTokens = entry.totalTokens || entry.outputTokens || 0;
+      return {
+        name: modelName,
+        daily_tokens: tokens,
+        weekly_tokens: weeklyTokens,
+        usage: tokens
+      };
+    }).filter((item) => item !== null);
+  }
+
+  // Sort data by model name
+  tableData = tableData.sort((a, b) => {
+    const nameA = (a.name || '').toLowerCase() || 'z';
+    const nameB = (b.name || '').toLowerCase() || 'z';
+    return nameA < nameB ? -1 : nameA > nameB ? 1 : 0;
+  });
+
+  // Calculate max daily_tokens for percentage-based sparklines
+  const maxDaily = tableData.reduce((max, item) => Math.max(max, item.daily_tokens || 0), 0);
+
+  let html = '';
+  tableData.forEach((item) => {
+    const daily = item.daily_tokens || 0;
+    const weekly = item.weekly_tokens || 0;
+    const latest = item.usage || 0;
+    // Calculate percentage of max daily usage (0-100%)
+    const pct = maxDaily > 0 ? (daily / maxDaily * 100) : 0;
+    // Map percentage to bar length (0-20 characters)
+    const sparkline = Math.min(20, Math.max(1, Math.round(pct / 5)));
+    html += `
+      <tr>
+        <td>${item.name || 'N/A'}</td>
+        <td>${formatTokens(daily)}</td>
+        <td>${formatTokens(weekly)}</td>
+        <td>${formatTokens(latest)}</td>
+        <td><span class="sparkline" data-sparkline="${pct}">—</span> ${pct.toFixed(0)}%</td>
+      </tr>
+    `;
+  });
+  tbody.innerHTML = html;
+}
+
+// Render sparklines
+function renderSparklines(data) {
+  document.querySelectorAll('.sparkline').forEach(span => {
+    const pct = parseInt(span.dataset.sparkline || '0');
+    // Percentage 0-100 maps to bar length 0-20 (divide by 5)
+    const barLen = Math.min(20, Math.max(1, Math.round(pct / 5)));
+    span.textContent = '▇'.repeat(barLen);
+  });
+}
+
+// Initial load
+async function init() {
+  const data = await fetchUsageData();
+  
+  // Check if we have actual data - look at models list first, then raw data
+  const hasModels = data.models && data.models.length > 0;
+  const hasRawData = data.raw && data.raw.daily && data.raw.daily.length > 0;
+  const mostUsedName = data.most_used && data.most_used.name && data.most_used.name !== 'N/A' ? data.most_used.name : '';
+  
+  // Show data if we have models, raw data, OR a most used model name
+  const hasData = hasModels || hasRawData || !!mostUsedName;
+  
+  // Use the models list from summary if available, otherwise fall back to raw daily entries
+  allData = data.models || (data.raw?.daily || []);
+  
+  renderStats(data);
+  renderTable(allData);
+  renderSparklines(allData);
+  
+  // Show/hide no-data message - hide if we have any data source, show only if truly empty
+  const noData = document.getElementById('noData');
+  if (noData) {
+    noData.style.display = hasData ? 'none' : 'block';
+  }
+  
+  // Log debug info
+  console.log('Usage init debug:', { hasModels, hasRawData, mostUsedName, allDataLength: allData.length });
+}
+
+init();
+</script>
+</body>
+</html>
