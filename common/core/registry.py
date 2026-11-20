@@ -132,7 +132,12 @@ def build_plugins(
     tool_root: str | Path | None,
     plugin_package: str = "plugins",
 ) -> dict[str, object]:
-    """Build source plugin instances from discovered manifests."""
+    """Build source plugin instances from discovered manifests.
+
+    Plugin classes that fail to initialize (e.g. missing config) are skipped
+    with a warning, so that a missing obsidian.vault_path or similar does not
+    block other operations such as corpus add after YouTube upload.
+    """
     try:
         manifests = discover_plugins(
             config, tool_root=tool_root, plugin_package=plugin_package
@@ -141,11 +146,32 @@ def build_plugins(
             built: dict[str, object] = {}
             for name, manifest in manifests.items():
                 if hasattr(manifest, "source_plugin_class"):
-                    built[name] = manifest.source_plugin_class(config)
+                    try:
+                        built[name] = manifest.source_plugin_class(config)
+                    except Exception as exc:
+                        logger.warning(
+                            "plugin_init_failed",
+                            plugin=name,
+                            error=str(exc),
+                        )
                 elif hasattr(manifest, "provider_class"):
-                    built[name] = manifest.provider_class(config)
+                    try:
+                        built[name] = manifest.provider_class(config)
+                    except Exception as exc:
+                        logger.warning(
+                            "plugin_init_failed",
+                            plugin=name,
+                            error=str(exc),
+                        )
                 elif hasattr(manifest, "engine_class"):
-                    built[name] = manifest.engine_class(config)
+                    try:
+                        built[name] = manifest.engine_class(config)
+                    except Exception as exc:
+                        logger.warning(
+                            "plugin_init_failed",
+                            plugin=name,
+                            error=str(exc),
+                        )
                 else:
                     raise TypeError(
                         f"FAIL LOUDLY: manifest for {name} must expose source_plugin_class, provider_class, or engine_class"
