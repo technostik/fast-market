@@ -6,7 +6,7 @@ from pathlib import Path
 import click
 
 from commands.base import CommandManifest
-from common.core.paths import get_tool_config, get_youtube_config_path, get_youtube_channel_list_path
+from common.core.paths import get_youtube_config_path, get_youtube_auth_dir
 from common.core.config import load_youtube_config, save_youtube_config
 from common.youtube.auth import YouTubeOAuth, SCOPE_FULL
 from common.youtube.channel_list import (
@@ -248,27 +248,62 @@ def register(plugin_manifests: dict) -> CommandManifest:
         click.echo(f"Reset shared configuration to defaults at {yt_cfg_path}")
 
     @setup_group.command("refresh-auth")
-    def refresh_auth_cmd(**kwargs):
+    @click.option(
+        "--profile",
+        "-P",
+        default=None,
+        help="Profile whose YouTube auth to refresh (overrides FASTMARKET_PROFILE).",
+    )
+    def refresh_auth_cmd(profile: str | None, **kwargs):
         """Re-authenticate with full API access (youtube.force-ssl scope).
 
         Use this when you get 'insufficientPermissions' errors.
         This deletes the existing token, forces Google to re-show the
         consent screen with full permissions, and re-authenticates.
+
+        If --profile is given, refreshes auth for that profile without
+        changing the global/default profile.
         """
-        yt_cfg = load_youtube_config()
+        from common.core.profile import resolve_profile, validate_profile_name
+        from common.core.paths import get_youtube_config_path, get_youtube_auth_dir
+        import yaml
+
+        # Determine the profile to use
+        if profile:
+            validate_profile_name(profile)
+            effective_profile = profile
+        else:
+            effective_profile = resolve_profile()
+
+        # Get profile-specific YouTube config and auth dir
+        yt_cfg_path = get_youtube_config_path(profile=effective_profile)
+        auth_dir = get_youtube_auth_dir(profile=effective_profile)
+
+        # Load config from the profile-specific path
+        if yt_cfg_path.exists():
+            yt_cfg = yaml.safe_load(yt_cfg_path.read_text(encoding="utf-8"))
+            yt_cfg = yt_cfg if isinstance(yt_cfg, dict) else {}
+        else:
+            yt_cfg = {}
+
         client_secret = yt_cfg.get("client_secret_path")
 
+        # Resolve client secret path respecting profile
         if client_secret:
             client_secret = str(Path(client_secret).expanduser())
         else:
-            from common.youtube.auth import get_client_secret_path
-            client_secret = get_client_secret_path()
+            client_secret = str(auth_dir / "client_secret.json")
 
         secret_path = Path(client_secret)
         if not secret_path.exists():
-            click.echo(f"Error: client_secret.json not found at {secret_path}")
-            click.echo("Run 'youtube setup wizard' to configure it first.")
-            raise SystemExit(1)
+            # Fall back to the default location (global/common)
+            from common.youtube.auth import get_client_secret_path
+            client_secret = get_client_secret_path()
+            secret_path = Path(client_secret)
+            if not secret_path.exists():
+                click.echo(f"Error: client_secret.json not found at {secret_path}")
+                click.echo("Run 'youtube setup wizard' to configure it first.")
+                raise SystemExit(1)
 
         click.echo("=== YouTube Auth Refresh ===")
         click.echo(f"Client secret: {secret_path}")
