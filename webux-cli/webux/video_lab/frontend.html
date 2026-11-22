@@ -1,0 +1,590 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Webux Video Lab</title>
+  <style>
+    /* Theme vars (:root) are injected by the webux hub. Use var(--*) only. */
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:1100px; margin:0 auto; padding:20px 16px 60px; }
+    .card { background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:16px; }
+    .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    .spread { justify-content:space-between; }
+    label { font-size:12px; color:var(--text-dim); display:flex; flex-direction:column; gap:4px; }
+    input, select, textarea {
+      background:var(--bg); color:var(--text); border:1px solid var(--border);
+      border-radius:4px; padding:8px; font-size:14px; box-sizing:border-box;
+    }
+    input:focus, select:focus, textarea:focus { outline:none; border-color:var(--accent); }
+    button { padding:9px 16px; border:1px solid var(--border); background:var(--bg); color:var(--text); border-radius:4px; cursor:pointer; font-size:14px; }
+    button:hover { border-color:var(--accent); }
+    button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+    button.primary:disabled { opacity:.5; cursor:not-allowed; }
+    .hint { font-size:12px; color:var(--text-dim); margin-top:6px; }
+    .checkrow { display:flex; align-items:center; gap:8px; font-size:14px; color:var(--text); }
+    .checkrow input { width:auto; margin:0; }
+    .checkrow label { display:inline; margin:0; font-size:14px; color:var(--text); }
+    .opts { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:12px; }
+    .opt { border:1px solid var(--border); border-radius:6px; padding:10px 12px; background:var(--bg); }
+    .opt small { display:block; color:var(--text-dim); font-size:11px; margin-top:4px; }
+    .layout { display:grid; grid-template-columns:minmax(320px, 1fr) minmax(320px, 1fr); gap:16px; align-items:start; }
+    @media (max-width: 860px) { .layout { grid-template-columns:1fr; } }
+    .preview-box { display:none; margin-top:12px; }
+    video, audio { width:100%; border-radius:6px; background:#000; }
+    video { max-height:360px; }
+    .file-name { font-size:12px; color:var(--text-dim); margin-top:6px; word-break:break-all; }
+    #startBtn { min-width:140px; }
+    #statusLine { font-size:13px; }
+    #statusLine.err { color:var(--error, #f66); }
+    #statusLine.ok { color:var(--success, #7c7); }
+    .steps { margin-top:12px; display:flex; flex-direction:column; gap:6px; }
+    .step { display:flex; gap:10px; align-items:flex-start; font-size:13px; border:1px solid var(--border); border-radius:6px; padding:8px 10px; background:var(--bg); }
+    .step .icon { width:18px; text-align:center; flex-shrink:0; }
+    .step .body { flex:1; min-width:0; }
+    .step .name { font-weight:600; }
+    .step .meta { color:var(--text-dim); font-size:11px; }
+    .step.running { border-color:var(--accent); }
+    .step.error { border-color:var(--error, #f66); }
+    #console {
+      background:var(--bg); color:var(--text-dim); border:1px solid var(--border);
+      border-radius:4px; padding:10px; margin-top:12px; max-height:300px; overflow:auto;
+      font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+      font-size:11px; line-height:1.45; white-space:pre-wrap; word-break:break-word;
+    }
+    .results { display:none; }
+    .result-row { display:flex; justify-content:space-between; gap:10px; align-items:center; border-bottom:1px solid var(--border); padding:8px 0; font-size:13px; }
+    .result-row:last-child { border-bottom:0; }
+    .result-row a { color:var(--link); text-decoration:none; word-break:break-all; }
+    .result-row a:hover { text-decoration:underline; }
+    .pill { display:inline-block; font-size:11px; color:var(--text-dim); border:1px solid var(--border); border-radius:10px; padding:1px 7px; margin-left:6px; }
+    .pill.ok { color:var(--success, #7c7); border-color:var(--success, #7c7); }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+<div class="wrap profile-surface">
+  <div class="card">
+    <div class="row spread">
+      <div>
+        <div style="font-size:17px; font-weight:700;">🎬 Video Lab</div>
+        <div class="hint">Pick one file, tick the operations, press Start. Results and the meta log are written next to the source.</div>
+      </div>
+      <div class="row">
+        <label for="labProfile" style="white-space:nowrap;" title="Profile used for the source folder, language and Whisper model. Defaults to the toolbar profile.">Profile</label>
+        <select id="labProfile" data-profile-lock style="width:auto; max-width:180px;"></select>
+        <button type="button" id="reloadBtn" title="Reload the file list">🔄</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="layout">
+    <div>
+      <div class="card">
+        <label for="fileSelect">Source file</label>
+        <div class="row" style="margin-top:6px;">
+          <select id="fileSelect" style="flex:1; min-width:200px;">
+            <option value="">— loading —</option>
+          </select>
+        </div>
+        <div class="hint" id="sourceHint">Videos and Ogg Vorbis audio from the profile's source folder.</div>
+        <div id="existingHint" class="hint hidden"></div>
+
+        <div id="previewBox" class="preview-box">
+          <video id="videoPreview" controls preload="metadata" class="hidden"></video>
+          <audio id="audioPreview" controls preload="metadata" class="hidden"></audio>
+          <div class="file-name" id="previewName"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-size:15px; font-weight:600;">Operations</div>
+        <div class="opts">
+          <div class="opt">
+            <div class="checkrow">
+              <input type="checkbox" id="removeSilence" checked>
+              <label for="removeSilence">Remove silence</label>
+            </div>
+            <small>video remove-silence, outputs &lt;stem&gt;_nosilence.mp4</small>
+          </div>
+          <div class="opt">
+            <div class="checkrow">
+              <input type="checkbox" id="extractSubtitles" checked>
+              <label for="extractSubtitles">Extract subtitles</label>
+            </div>
+            <small>ASS karaoke file, burnable with burn-subtitles</small>
+          </div>
+          <div class="opt">
+            <div class="checkrow">
+              <input type="checkbox" id="extractJson">
+              <label for="extractJson">Extract JSON subtitle</label>
+            </div>
+            <small>Word-level JSON — local only (never on Modal)</small>
+          </div>
+          <div class="opt">
+            <div class="checkrow">
+              <input type="checkbox" id="extractTxt">
+              <label for="extractTxt">Extract TXT subtitle</label>
+            </div>
+            <small>Plain text — also written automatically with ASS</small>
+          </div>
+          <div class="opt">
+            <div class="checkrow">
+              <input type="checkbox" id="useModal" checked>
+              <label for="useModal">Use Modal</label>
+            </div>
+            <small>Remote processing for silence + ASS</small>
+          </div>
+        </div>
+
+        <div class="row" style="margin-top:12px;">
+          <label style="flex:1; min-width:120px;">Language
+            <input type="text" id="language" placeholder="fr">
+          </label>
+          <label style="flex:1; min-width:150px;">Transcript engine
+            <select id="transcriptEngine">
+              <option value="local">Local Whisper</option>
+              <option value="groq">Groq API (whisper-large-v3)</option>
+            </select>
+          </label>
+          <label style="flex:1; min-width:120px;">Whisper model
+            <select id="model">
+              <option value="tiny">tiny</option>
+              <option value="base">base</option>
+              <option value="small">small</option>
+              <option value="medium">medium</option>
+              <option value="large">large</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <label style="flex:1; min-width:150px;">Silence threshold (dB)
+            <input type="number" id="silenceThreshold" step="1" placeholder="CLI default">
+          </label>
+          <label style="flex:1; min-width:150px;">Min silence duration (ms)
+            <input type="number" id="silenceMinDuration" step="10" placeholder="CLI default">
+          </label>
+        </div>
+        <div class="hint" id="engineHint"></div>
+
+        <div class="row" style="margin-top:14px;">
+          <button type="button" class="primary" id="startBtn" onclick="startJob()">Start</button>
+          <span id="statusLine"></span>
+        </div>
+        <div class="hint" id="audioHint" style="display:none; color:var(--warning);">
+          Audio-only file: remove silence is unavailable, subtitles are extracted from the audio track.
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="row spread">
+          <div style="font-size:15px; font-weight:600;">Progress</div>
+          <span class="pill" id="jobPill">idle</span>
+        </div>
+        <div class="steps" id="steps"></div>
+        <pre id="console"></pre>
+      </div>
+
+      <div class="card" id="resultsCard" style="display:none;">
+        <div style="font-size:15px; font-weight:600; margin-bottom:6px;">Results</div>
+        <div id="results"></div>
+        <div class="hint" id="metaLine" style="word-break:break-all;"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '/api/video_lab';
+const UI_STATE_KEY = 'video_lab_ui_v1';
+const UI_STATE_IDS = ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'transcriptEngine', 'model', 'silenceThreshold', 'silenceMinDuration'];
+const LABELS = {
+  no_silence: 'Video without silence',
+  transcript: 'ASS karaoke subtitles',
+  transcript_txt: 'Plain transcript',
+  transcript_json: 'JSON subtitles (word-level)',
+};
+
+let currentFile = null;
+let currentJob = null;
+let pollTimer = null;
+let running = false;
+
+function currentProfile(){ return (window.fastmarketProfile && window.fastmarketProfile()) || ''; }
+function pageProfile(){
+  const sel = document.getElementById('labProfile');
+  return (sel && sel.value) || currentProfile();
+}
+function applyProfileTone(){
+  const wrap = document.querySelector('.wrap.profile-surface');
+  if (wrap && window.webuxApplyProfileTone) window.webuxApplyProfileTone(wrap, pageProfile());
+}
+
+function _uiState(){ try { return JSON.parse(localStorage.getItem(UI_STATE_KEY) || '{}'); } catch { return {}; } }
+function saveUiState(){
+  const state = _uiState();
+  for (const id of UI_STATE_IDS){
+    const el = document.getElementById(id);
+    if (!el) continue;
+    state[id] = (el.type === 'checkbox') ? !!el.checked : el.value;
+  }
+  try { localStorage.setItem(UI_STATE_KEY, JSON.stringify(state)); } catch {}
+}
+function restoreUiState(){
+  const state = _uiState();
+  for (const id of UI_STATE_IDS){
+    if (!(id in state)) continue;
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!state[id];
+    else if (id === 'model') setModel(state[id]);
+    else el.value = state[id] ?? el.value;
+  }
+}
+
+function setModel(value){
+  const sel = document.getElementById('model');
+  if (!value) return;
+  if (![...sel.options].some(o => o.value === value)){
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = value;
+    sel.appendChild(opt);
+  }
+  sel.value = value;
+}
+
+function updateEngineUi(){
+  const groq = document.getElementById('transcriptEngine').value === 'groq';
+  document.getElementById('model').disabled = groq;
+  document.getElementById('engineHint').textContent = groq
+    ? 'Groq uses whisper-large-v3 (fixed). Requires GROQ_API_KEY. Modal is ASS-only, so JSON/TXT and multi-format runs stay local.'
+    : 'Local faster-whisper. Modal can offload silence removal and ASS transcription.';
+}
+
+function fmtDuration(secs){
+  if (secs == null || secs <= 0) return '';
+  const total = Math.round(secs);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+function esc(text){
+  return String(text == null ? '' : text)
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
+async function loadProfiles(){
+  const sel = document.getElementById('labProfile');
+  const r = await fetch(`${API}/profiles`).catch(() => null);
+  const data = (r && r.ok) ? await r.json() : { profiles: [], active: '' };
+  const names = data.profiles || [];
+  const wanted = currentProfile() || data.active || '';
+  sel.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  if (names.includes(wanted)) sel.value = wanted;
+  else if (data.active) sel.value = data.active;
+}
+
+async function loadConfig(force){
+  const prof = pageProfile();
+  const qs = prof ? '?profile=' + encodeURIComponent(prof) : '';
+  const r = await fetch(`${API}/config${qs}`).catch(() => null);
+  if (!r || !r.ok) return;
+  const cfg = await r.json();
+  const lang = document.getElementById('language');
+  const engine = document.getElementById('transcriptEngine');
+  const thr = document.getElementById('silenceThreshold');
+  const mindur = document.getElementById('silenceMinDuration');
+  if (force || !lang.value) lang.value = cfg.language || 'fr';
+  if (force || !('transcriptEngine' in _uiState())){
+    engine.value = cfg.transcript_mode === 'groq' ? 'groq' : 'local';
+  }
+  if (force || !('model' in _uiState())) setModel(cfg.model || 'medium');
+  if (force || !('silenceThreshold' in _uiState())){
+    const def = cfg.silence_defaults?.threshold;
+    if (def != null) thr.value = def;
+  }
+  if (force || !('silenceMinDuration' in _uiState())){
+    const def = cfg.silence_defaults?.min_silence_duration;
+    if (def != null) mindur.value = def;
+  }
+  updateEngineUi();
+  document.getElementById('sourceHint').textContent =
+    `Videos and Ogg Vorbis audio from ${cfg.video_source_path}` +
+    (cfg.video_extensions ? ` (${cfg.video_extensions} + ogg)` : '');
+  saveUiState();
+}
+
+function fileBadges(processed){
+  const bits = [];
+  if (processed && processed.remove_silence) bits.push('🔇');
+  if (processed && processed.subtitles) bits.push('💬');
+  if (processed && processed.json) bits.push('🧾');
+  if (processed && processed.transcript && !processed.subtitles) bits.push('📄');
+  return bits.join('');
+}
+
+async function loadFiles(){
+  const sel = document.getElementById('fileSelect');
+  const previous = sel.value;
+  sel.innerHTML = '<option value="">— loading —</option>';
+  const prof = pageProfile();
+  const qs = prof ? '?profile=' + encodeURIComponent(prof) : '';
+  const r = await fetch(`${API}/list-files${qs}`).catch(() => null);
+  if (!r || !r.ok){
+    sel.innerHTML = '<option value="">— could not load files —</option>';
+    return;
+  }
+  const data = await r.json();
+  if (data.error){
+    sel.innerHTML = `<option value="">${esc(data.error)}</option>`;
+    return;
+  }
+  const files = data.files || [];
+  sel.innerHTML = '<option value="">— select a file —</option>';
+  for (const f of files){
+    const opt = document.createElement('option');
+    const dur = fmtDuration(f.duration);
+    const badges = fileBadges(f.processed);
+    const kind = f.kind === 'audio' ? '🎵 ' : '';
+    opt.value = f.path;
+    opt.dataset.kind = f.kind;
+    opt.dataset.path = f.path;
+    opt.textContent = `${kind}${f.name}${dur ? ' · ⏱ ' + dur : ''}${badges ? ' · ' + badges : ''}`;
+    sel.appendChild(opt);
+  }
+  if (previous && files.some(f => f.path === previous)) sel.value = previous;
+  else if (files.length) sel.value = files[0].path;
+  onFileSelected();
+}
+
+function selectedOption(){
+  const sel = document.getElementById('fileSelect');
+  return sel.options[sel.selectedIndex] || null;
+}
+
+function onFileSelected(){
+  const opt = selectedOption();
+  const previewBox = document.getElementById('previewBox');
+  const video = document.getElementById('videoPreview');
+  const audio = document.getElementById('audioPreview');
+  const existing = document.getElementById('existingHint');
+  const audioHint = document.getElementById('audioHint');
+  const removeSilence = document.getElementById('removeSilence');
+
+  if (!opt || !opt.value){
+    currentFile = null;
+    previewBox.style.display = 'none';
+    video.pause(); audio.pause();
+    video.removeAttribute('src'); audio.removeAttribute('src');
+    existing.classList.add('hidden');
+    audioHint.style.display = 'none';
+    removeSilence.disabled = false;
+    return;
+  }
+
+  const kind = opt.dataset.kind || 'video';
+  const path = opt.dataset.path || opt.value;
+  currentFile = { path, kind, name: opt.textContent };
+  const isAudio = kind === 'audio';
+
+  previewBox.style.display = 'block';
+  video.classList.toggle('hidden', isAudio);
+  audio.classList.toggle('hidden', !isAudio);
+  const src = `${API}/preview?file=${encodeURIComponent(path)}&profile=${encodeURIComponent(pageProfile())}`;
+  if (isAudio){ video.pause(); video.removeAttribute('src'); audio.src = src; }
+  else { audio.pause(); audio.removeAttribute('src'); video.src = src; }
+  document.getElementById('previewName').textContent = opt.textContent;
+
+  audioHint.style.display = isAudio ? 'block' : 'none';
+  removeSilence.disabled = isAudio;
+
+  loadExisting(path);
+}
+
+async function loadExisting(path){
+  const existing = document.getElementById('existingHint');
+  const prof = pageProfile();
+  const qs = `?file=${encodeURIComponent(path)}&profile=${encodeURIComponent(prof)}`;
+  const r = await fetch(`${API}/meta${qs}`).catch(() => null);
+  if (!r || !r.ok){ existing.classList.add('hidden'); return; }
+  const data = await r.json();
+  const done = data.processed || {};
+  const bits = [];
+  if (done.remove_silence) bits.push('🔇 silence removed');
+  if (done.subtitles) bits.push('💬 ASS subtitles');
+  if (done.transcript) bits.push('📄 transcript text');
+  if (done.json) bits.push('🧾 JSON subtitles');
+  if (bits.length){
+    existing.textContent = 'Already produced for this source: ' + bits.join(' · ');
+    existing.classList.remove('hidden');
+  } else {
+    existing.classList.add('hidden');
+  }
+}
+
+function setRunning(value){
+  running = value;
+  document.getElementById('startBtn').disabled = value;
+  document.getElementById('fileSelect').disabled = value;
+  document.getElementById('reloadBtn').disabled = value;
+  document.getElementById('labProfile').disabled = value;
+}
+
+function setStatus(text, cls){
+  const el = document.getElementById('statusLine');
+  el.textContent = text || '';
+  el.className = cls || '';
+}
+
+const STEP_ICON = { pending: '⏳', running: '⏵', done: '✅', skipped: '⏭', error: '❌' };
+
+function renderSteps(data){
+  const steps = data.steps || [];
+  const box = document.getElementById('steps');
+  box.innerHTML = steps.map(s => {
+    const elapsed = s.elapsed_seconds != null ? ` · ${s.elapsed_seconds}s` : '';
+    return `<div class="step ${esc(s.status)}">
+      <div class="icon">${STEP_ICON[s.status] || '•'}</div>
+      <div class="body">
+        <div class="name">${esc(s.name)}</div>
+        <div class="meta">${esc(s.status)}${elapsed}</div>
+      </div>
+    </div>`;
+  }).join('');
+  document.getElementById('console').textContent = steps
+    .filter(s => s.output)
+    .map(s => `── ${s.name} ──\n${s.output}`)
+    .join('\n\n');
+  const pill = document.getElementById('jobPill');
+  pill.textContent = data.status || 'idle';
+  pill.className = 'pill' + (data.status === 'done' ? ' ok' : '');
+}
+
+function renderResults(data){
+  const card = document.getElementById('resultsCard');
+  const box = document.getElementById('results');
+  const files = data.files || {};
+  const rows = Object.keys(LABELS)
+    .filter(key => files[key])
+    .map(key => {
+      const path = files[key];
+      const name = path.split('/').pop();
+      return `<div class="result-row">
+        <span>${esc(LABELS[key])}</span>
+        <a download href="${API}/preview?file=${encodeURIComponent(path)}&profile=${encodeURIComponent(pageProfile())}">${esc(name)}</a>
+      </div>`;
+    });
+  if (!rows.length){
+    card.style.display = 'none';
+    return;
+  }
+  box.innerHTML = rows.join('');
+  const meta = document.getElementById('metaLine');
+  if (data.meta_path){
+    const name = data.meta_path.split('/').pop();
+    meta.innerHTML = `Meta log: <a download href="${API}/preview?file=${encodeURIComponent(data.meta_path)}&profile=${encodeURIComponent(pageProfile())}">${esc(name)}</a>`;
+  } else {
+    meta.textContent = '';
+  }
+  card.style.display = 'block';
+}
+
+async function pollStatus(){
+  if (!currentJob) return;
+  const r = await fetch(`${API}/status/${encodeURIComponent(currentJob)}`).catch(() => null);
+  if (!r || !r.ok){ schedulePoll(); return; }
+  const data = await r.json();
+  renderSteps(data);
+  if (data.status === 'done' || data.status === 'error' || data.gone){
+    setRunning(false);
+    if (data.status === 'error'){
+      setStatus(data.error || 'Job failed', 'err');
+    } else if (data.gone){
+      setStatus('Job is gone (server restarted)', 'err');
+    } else {
+      setStatus('Done', 'ok');
+    }
+    renderResults(data);
+    loadFiles();
+    return;
+  }
+  schedulePoll();
+}
+
+function schedulePoll(){
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollStatus, 1000);
+}
+
+async function startJob(){
+  if (running) return;
+  if (!currentFile){ setStatus('Select a file first', 'err'); return; }
+  const isAudio = currentFile.kind === 'audio';
+  const thr = document.getElementById('silenceThreshold').value.trim();
+  const mindur = document.getElementById('silenceMinDuration').value.trim();
+  const payload = {
+    source: currentFile.path,
+    do_remove_silence: !isAudio && document.getElementById('removeSilence').checked,
+    do_extract_subtitles: document.getElementById('extractSubtitles').checked,
+    do_extract_json: document.getElementById('extractJson').checked,
+    do_extract_txt: document.getElementById('extractTxt').checked,
+    transcript_engine: document.getElementById('transcriptEngine').value,
+    use_modal: document.getElementById('useModal').checked,
+    language: document.getElementById('language').value.trim(),
+    model: document.getElementById('model').value.trim(),
+    profile: pageProfile(),
+    silence_threshold: thr ? parseFloat(thr) : null,
+    silence_min_duration: mindur ? parseFloat(mindur) : null,
+  };
+  if (!payload.do_remove_silence && !payload.do_extract_subtitles && !payload.do_extract_json && !payload.do_extract_txt){
+    setStatus('Tick at least one operation', 'err');
+    return;
+  }
+  saveUiState();
+  setRunning(true);
+  setStatus('Starting…');
+  document.getElementById('steps').innerHTML = '';
+  document.getElementById('console').textContent = '';
+  document.getElementById('resultsCard').style.display = 'none';
+  const r = await fetch(`${API}/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => null);
+  if (!r || !r.ok){
+    let detail = 'Could not start the job';
+    try { const err = await r.json(); detail = err.detail || detail; } catch {}
+    setRunning(false);
+    setStatus(detail, 'err');
+    return;
+  }
+  const data = await r.json();
+  currentJob = data.job_id;
+  setStatus('Running…');
+  schedulePoll();
+}
+
+async function reloadAll(){
+  await loadProfiles();
+  applyProfileTone();
+  await loadConfig();
+  await loadFiles();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  restoreUiState();
+  reloadAll();
+  document.getElementById('fileSelect').addEventListener('change', onFileSelected);
+  document.getElementById('reloadBtn').addEventListener('click', loadFiles);
+  document.getElementById('labProfile').addEventListener('change', () => { applyProfileTone(); loadConfig(true).then(loadFiles); });
+  document.getElementById('transcriptEngine').addEventListener('change', () => { updateEngineUi(); saveUiState(); });
+  for (const id of ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'model', 'silenceThreshold', 'silenceMinDuration']){
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('change', saveUiState);
+  }
+});
+</script>
+</body>
+</html>

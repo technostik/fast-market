@@ -1,0 +1,792 @@
+"""Video Lab — pick one video/audio file and run simple, independent operations.
+
+No pipeline, no queue, no upload: the four checkboxes map to three ``video``
+CLI calls (remove-silence, extract-transcript ASS, extract-transcript JSON) and
+the results are written next to the source.
+
+The meta log is the **same** ``<stem>-meta.json`` short_publish reads, so a
+Video Lab pass (silence removal + transcript) is visible to short_publish's
+Resume form. That file is shared: every write merges into the existing JSON and
+never rebuilds it from scratch, otherwise title/description/uploads recorded by
+a publish would be erased.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from common.core.paths import get_profiles_config_base
+from common.core.profile import resolve_profile
+from core.security import _assert_path_safe
+
+# Shared with short_publish on purpose: the intermediate filter, the default
+# source folder and the step indices must stay identical for the meta log to be
+# resumable by the publish tab.
+from webux.short_publish.models import (
+    DEFAULT_VIDEO_EXTENSIONS,
+    DEFAULT_VIDEO_SOURCE_PATH,
+    STEP_NAMES,
+    _INTERMEDIATE_RE,
+    is_no_signature_source,
+)
+from webux.short_publish.utils import (
+    _ass_to_plain_text,
+    _get_video_duration_cli,
+    _load_publish_cfg,
+)
+
+router = APIRouter()
+
+# ADR 009 L2: any subprocess/agent command is capped. Media work is slower than
+# a plain CLI call, so the lab uses a 30 min ceiling instead of the 15 min default.
+_SPAWN_TIMEOUT_S = 1800
+
+# Audio-only inputs are listed on purpose (the user asked for Ogg Vorbis), but
+# they cannot go through `video remove-silence` (MoviePy opens a VideoFileClip).
+AUDIO_EXTENSIONS = {".ogg"}
+AUDIO_SUFFIXES = AUDIO_EXTENSIONS | {".mp3", ".wav", ".m4a", ".flac", ".aac", ".opus"}
+
+STEP_SILENCE = STEP_NAMES.index("Remove silence")      # 0
+STEP_TRANSCRIPT = STEP_NAMES.index("Extract transcript")  # 1
+
+_MIME = {
+    ".mp4": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".m4v": "video/x-m4v",
+    ".ogg": "audio/ogg",
+}
+
+
+def _video() -> str:
+    return shutil.which("video") or "video"
+
+
+# `video remove-silence --show-config` prints one effective-params line:
+#   Rhythm params (threshold=-35dB tolerance=0.30s ... min_silence=150ms) [...]
+# Parsing it keeps the lab's displayed defaults identical to what the CLI will
+# actually use (config file > code defaults), without importing video-cli.
+_RHYTHM_LINE_RE = re.compile(
+    r"threshold=(-?\d+(?:\.\d+)?)dB.*?min_silence=(\d+(?:\.\d+)?)ms"
+)
+
+
+async def _effective_silence_defaults(profile: str | None) -> dict[str, float]:
+    """Effective ``threshold`` / ``min_silence_duration`` for a profile.
+
+    Empty dict when the CLI is unavailable or prints an unexpected format; the
+    UI then falls back to a neutral "CLI default" placeholder.
+    """
+    env = os.environ.copy()
+    if profile:
+        env["FASTMARKET_PROFILE"] = profile
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _video(), "remove-silence", "--show-config",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+    except Exception:
+        return {}
+    match = _RHYTHM_LINE_RE.search(out.decode(errors="replace"))
+    if not match:
+        return {}
+    return {
+        "threshold": float(match.group(1)),
+        "min_silence_duration": float(match.group(2)),
+    }
+
+
+
+def _is_audio(path: Path) -> bool:
+    return path.suffix.lower() in AUDIO_SUFFIXES
+
+
+def _meta_path(source: str | Path) -> Path:
+    p = Path(source)
+    return p.parent / f"{p.stem}-meta.json"
+
+
+def _load_meta(source: str | Path) -> dict:
+    try:
+        path = _meta_path(source)
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _allowed_extensions(pub: dict) -> set[str]:
+    raw = str(pub.get("video_extensions") or DEFAULT_VIDEO_EXTENSIONS)
+    exts = {
+        "." + part.strip().lstrip(".").lower()
+        for part in raw.split(",")
+        if part.strip()
+    }
+    return exts | AUDIO_EXTENSIONS
+
+
+def _source_root(profile: str | None = None) -> Path:
+    pub = _load_publish_cfg(profile)
+    return Path(pub.get("video_source_path") or DEFAULT_VIDEO_SOURCE_PATH).expanduser().resolve()
+
+
+def _validate_source(source: str, profile: str | None = None) -> Path:
+    p = Path(source).expanduser().resolve()
+    if not p.is_file():
+        raise HTTPException(status_code=400, detail=f"File not found: {p}")
+    root = _source_root(profile)
+    _assert_path_safe(p, [root])
+    pub = _load_publish_cfg(profile)
+    allowed = _allowed_extensions(pub)
+    if p.suffix.lower() not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type {p.suffix!r}; expected one of {sorted(allowed)}",
+        )
+    return p
+
+
+# ── Job model ────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class LabStep:
+    name: str
+    status: str = "pending"
+    output: str = ""
+    start_time: float | None = None
+    end_time: float | None = None
+
+
+@dataclass
+class LabJob:
+    job_id: str
+    source: str
+    profile: str
+    language: str
+    model: str
+    transcript_engine: str = "local"
+    use_modal: bool = True
+    do_remove_silence: bool = False
+    do_extract_subtitles: bool = False
+    do_extract_json: bool = False
+    do_extract_txt: bool = False
+    silence_threshold: float | None = None
+    silence_min_duration: float | None = None
+    steps: list[LabStep] = field(default_factory=list)
+    files: dict[str, str] = field(default_factory=dict)
+    completed_steps: set[int] = field(default_factory=set)
+    operations: list[str] = field(default_factory=list)
+    status: str = "running"
+    error: str = ""
+    meta_path: str = ""
+    local_only_transcription: bool = False
+    duration_seconds: float | None = None
+    transcript_text: str = ""
+    final_file: str = ""
+    start_time: float = field(default_factory=time.time)
+    end_time: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        now = time.time()
+        return {
+            "job_id": self.job_id,
+            "source": self.source,
+            "status": self.status,
+            "error": self.error,
+            "profile": self.profile,
+            "language": self.language,
+            "model": self.model,
+            "transcript_engine": self.transcript_engine,
+            "do_remove_silence": self.do_remove_silence,
+            "do_extract_subtitles": self.do_extract_subtitles,
+            "do_extract_json": self.do_extract_json,
+            "do_extract_txt": self.do_extract_txt,
+            "silence_threshold": self.silence_threshold,
+            "silence_min_duration": self.silence_min_duration,
+            "use_modal": self.use_modal,
+            "local_only_transcription": self.local_only_transcription,
+            "operations": self.operations,
+            "files": self.files,
+            "meta_path": self.meta_path,
+            "duration_seconds": self.duration_seconds,
+            "elapsed_seconds": round((self.end_time or now) - self.start_time, 1),
+            "steps": [
+                {
+                    "name": step.name,
+                    "status": step.status,
+                    "output": step.output,
+                    "elapsed_seconds": (
+                        round(step.end_time - step.start_time, 1)
+                        if step.start_time and step.end_time
+                        else round(now - step.start_time, 1) if step.start_time
+                        else None
+                    ),
+                }
+                for step in self.steps
+            ],
+        }
+
+
+_jobs: dict[str, LabJob] = {}
+
+
+def _is_busy() -> bool:
+    """Cheap, side-effect-free busy probe for ``GET /api/system/busy``.
+
+    One lab job at a time: two runs would race on ``FASTMARKET_PROFILE`` and on
+    the shared ``<stem>-meta.json``.
+    """
+    return any(job.status == "running" for job in _jobs.values())
+
+
+# ── Meta log (shared with short_publish) ─────────────────────────────────────
+
+
+def _write_meta(job: LabJob, *, final: bool) -> Path:
+    """Merge this run into ``<stem>-meta.json`` and write it atomically.
+
+    ``final=False`` is the per-step checkpoint: it records files and completed
+    steps but leaves ``video_lab`` untouched, so one run produces one history
+    entry. ``final=True`` appends the run to ``video_lab.runs``.
+    """
+    path = _meta_path(job.source)
+    existing = _load_meta(job.source)
+
+    files = dict(existing.get("files") or {})
+    files.update({key: value for key, value in job.files.items() if value})
+    existing_completed = existing.get("completed_steps")
+    completed = set(existing_completed) if isinstance(existing_completed, list) else set()
+    completed |= set(job.completed_steps)
+
+    meta: dict[str, Any] = dict(existing)
+    meta["source"] = job.source
+    meta["files"] = files
+    meta["completed_steps"] = sorted(completed)
+    if job.profile:
+        meta["profile"] = job.profile
+    # What this run actually chose. do_burn_subtitles / subtitle_position are
+    # short_publish's own run-form choices and are deliberately left untouched.
+    meta["do_remove_silence"] = bool(job.do_remove_silence)
+    meta["use_modal"] = bool(job.use_modal)
+    if job.transcript_text:
+        meta["transcript_text"] = job.transcript_text
+
+    if final:
+        lab = dict(existing.get("video_lab") or {})
+        runs = [run for run in (lab.get("runs") or []) if isinstance(run, dict)]
+        entry: dict[str, Any] = {
+            "at": time.time(),
+            "status": "done" if job.status == "done" else "error",
+            "operations": job.operations,
+            "outputs": {key: value for key, value in job.files.items() if value},
+            "language": job.language,
+            "model": job.model,
+            "transcript_engine": job.transcript_engine,
+            "use_modal": job.use_modal,
+            "local_only_transcription": job.local_only_transcription,
+            "duration_seconds": job.duration_seconds,
+        }
+        if job.do_remove_silence:
+            entry["remove_silence"] = {
+                "threshold_db": job.silence_threshold,
+                "min_silence_duration_ms": job.silence_min_duration,
+            }
+        if job.error:
+            entry["error"] = job.error
+        runs.insert(0, entry)
+        meta["video_lab"] = {
+            "updated_at": time.time(),
+            "last_status": entry["status"],
+            "operations": job.operations,
+            "outputs": entry["outputs"],
+            "runs": runs[:20],
+        }
+
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+# ── Subprocess helpers ───────────────────────────────────────────────────────
+
+
+def _job_env(job: LabJob) -> dict[str, str]:
+    env = os.environ.copy()
+    if job.profile:
+        env["FASTMARKET_PROFILE"] = job.profile
+    return env
+
+
+def _tail(text: str, limit: int = 1200) -> str:
+    text = (text or "").strip()
+    return text[-limit:] if len(text) > limit else text
+
+
+async def _run_step(job: LabJob, step: LabStep, cmd: list[str]) -> int:
+    """Run one CLI command, streaming both streams into the step output."""
+    step.start_time = time.time()
+    step.status = "running"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_job_env(job),
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("video CLI not found in PATH") from exc
+
+    async def _stream(stream, prefix: str) -> None:
+        while True:
+            line = await stream.readline()
+            if not line:
+                break
+            text = line.decode(errors="replace").rstrip()
+            if text:
+                if step.output:
+                    step.output += "\n"
+                step.output += f"{prefix}{text}"
+
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(_stream(proc.stdout, ""), _stream(proc.stderr, "[err] "), proc.wait()),
+            timeout=_SPAWN_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        step.output += f"\n[error] killed after {_SPAWN_TIMEOUT_S}s"
+        return 124
+    return proc.returncode or 0
+
+
+async def _finish_step(step: LabStep, rc: int, expected: list[Path]) -> None:
+    if rc != 0:
+        step.status = "error"
+        step.end_time = time.time()
+        raise RuntimeError(
+            f"{step.name} failed (exit {rc}): {_tail(step.output)}"
+        )
+    missing = [str(path) for path in expected if not path.exists()]
+    if missing:
+        step.status = "error"
+        step.end_time = time.time()
+        raise RuntimeError(f"{step.name} produced no output: {', '.join(missing)}")
+    step.status = "done"
+    step.end_time = time.time()
+
+
+# ── Runner ───────────────────────────────────────────────────────────────────
+
+
+async def _run_job(job: LabJob) -> None:
+    try:
+        await _run_job_core(job)
+        job.status = "done"
+    except Exception as exc:  # noqa: BLE001 - surfaced in the UI + meta log
+        job.status = "error"
+        job.error = f"{type(exc).__name__}: {exc}"
+        running = next((step for step in job.steps if step.status == "running"), None)
+        if running:
+            running.status = "error"
+            running.end_time = time.time()
+            running.output = (running.output + f"\n[error] {job.error}").strip()
+    finally:
+        job.end_time = time.time()
+        try:
+            final = Path(job.final_file or job.source)
+            if final.exists():
+                job.duration_seconds = await _get_video_duration_cli(str(final))
+            job.meta_path = str(_write_meta(job, final=True))
+        except Exception:
+            pass
+
+
+async def _run_job_core(job: LabJob) -> None:
+    source = Path(job.source)
+    current = str(source)
+    job.final_file = current
+    step_index = 0
+
+    if job.do_remove_silence:
+        step = job.steps[step_index]
+        step_index += 1
+        out_path = source.parent / f"{source.stem}_nosilence.mp4"
+        out_path.unlink(missing_ok=True)
+        cmd = [_video(), "remove-silence", current, "-o", str(out_path)]
+        if job.silence_threshold is not None:
+            cmd += ["--threshold", f"{job.silence_threshold:g}"]
+        if job.silence_min_duration is not None:
+            cmd += ["--min-silence-duration", f"{job.silence_min_duration:g}"]
+        if job.use_modal:
+            cmd.append("--modal")
+        rc = await _run_step(job, step, cmd)
+        await _finish_step(step, rc, [out_path])
+        current = str(out_path)
+        job.final_file = current
+        job.files["no_silence"] = str(out_path)
+        job.completed_steps.add(STEP_SILENCE)
+        _write_meta(job, final=False)
+
+    if job.do_extract_subtitles or job.do_extract_json or job.do_extract_txt:
+        step = job.steps[step_index]
+        step_index += 1
+
+        base = source.parent / source.stem
+        ass_path = Path(str(base) + ".ass")
+        json_path = Path(str(base) + ".json")
+        txt_path = Path(str(base) + "_transcript.txt")
+
+        formats = []
+        if job.do_extract_subtitles:
+            formats.append("ass")
+        if job.do_extract_txt:
+            formats.append("txt")
+        if job.do_extract_json:
+            formats.append("json")
+        multi = len(formats) > 1
+
+        # JSON and multi-format runs are local-only in the video CLI. Groq on
+        # Modal is implemented for ASS only, so a Groq TXT/JSON run must stay
+        # local too, otherwise Modal would silently use faster-whisper.
+        groq_modal_unsupported = job.transcript_engine == "groq" and formats != ["ass"]
+        job.local_only_transcription = (
+            "json" in formats or multi or groq_modal_unsupported
+        )
+        # Multi-format runs use -o as a base path: <stem>.ass gives <stem>.ass /
+        # <stem>.txt / <stem>.json. A single format keeps its exact path.
+        if multi or job.do_extract_subtitles:
+            output_arg = ass_path
+        elif job.do_extract_txt:
+            output_arg = txt_path
+        else:
+            output_arg = json_path
+
+        cmd = [
+            _video(), "extract-transcript", current,
+            "-o", str(output_arg),
+            "-f", ",".join(formats),
+            "-l", job.language,
+            "-m", job.model,
+        ]
+        if job.transcript_engine == "groq":
+            cmd.append("--use-groq")
+        if job.use_modal and not job.local_only_transcription:
+            cmd.append("--modal")
+        elif job.use_modal and job.local_only_transcription:
+            step.output = (
+                "ℹ This transcription is local-only (JSON / multi-format, or "
+                "Groq outside ASS) — Modal ignored.\n"
+            )
+
+        # A multi-format run writes <stem>.txt; the canonical sidecar short_publish
+        # and the transcript discovery read is <stem>_transcript.txt.
+        raw_txt = Path(str(base) + ".txt") if multi else txt_path
+        expected = []
+        if job.do_extract_subtitles:
+            expected.append(ass_path)
+        if job.do_extract_txt:
+            expected.append(raw_txt)
+        if job.do_extract_json:
+            expected.append(json_path)
+        # Remove stale artifacts so a failed run cannot look successful.
+        for path in expected:
+            path.unlink(missing_ok=True)
+
+        rc = await _run_step(job, step, cmd)
+        await _finish_step(step, rc, expected)
+
+        if job.do_extract_txt:
+            if raw_txt != txt_path:
+                os.replace(raw_txt, txt_path)
+            job.files["transcript_txt"] = str(txt_path)
+        if job.do_extract_subtitles:
+            job.files["transcript"] = str(ass_path)
+            # Step 1 of short_publish = "Extract transcript" (ASS + plain text).
+            # TXT-only / JSON-only runs must NOT mark it: short_publish's resume
+            # would then skip transcription and later fail without an ASS file.
+            job.completed_steps.add(STEP_TRANSCRIPT)
+            if not job.do_extract_txt:
+                txt_path.write_text(_ass_to_plain_text(str(ass_path)), encoding="utf-8")
+                job.files["transcript_txt"] = str(txt_path)
+        if job.do_extract_json:
+            job.files["transcript_json"] = str(json_path)
+        if job.files.get("transcript_txt"):
+            job.transcript_text = Path(job.files["transcript_txt"]).read_text(encoding="utf-8")
+        _write_meta(job, final=False)
+
+
+# ── API: config, files, preview, meta ───────────────────────────────────────
+
+
+@router.get("/profiles")
+async def list_profiles():
+    base = get_profiles_config_base()
+    names = []
+    if base.exists():
+        names = sorted(p.name for p in base.iterdir() if p.is_dir())
+    return {"profiles": names, "active": resolve_profile()}
+
+
+@router.get("/config")
+async def get_config(profile: str | None = Query(default=None)):
+    if not profile:
+        profile = resolve_profile()
+    pub = _load_publish_cfg(profile)
+    return {
+        "video_source_path": pub.get("video_source_path") or DEFAULT_VIDEO_SOURCE_PATH,
+        "video_extensions": pub.get("video_extensions") or DEFAULT_VIDEO_EXTENSIONS,
+        "audio_extensions": ",".join(sorted(AUDIO_EXTENSIONS)),
+        "language": pub.get("language", "fr"),
+        "model": pub.get("model", "medium"),
+        "transcript_mode": pub.get("transcript_mode", "normal"),
+        "silence_defaults": await _effective_silence_defaults(profile),
+    }
+
+
+def _meta_summary(meta: dict) -> dict[str, Any]:
+    files = meta.get("files") or {}
+    lab = meta.get("video_lab") or {}
+    lab_outputs = lab.get("outputs") if isinstance(lab.get("outputs"), dict) else {}
+    completed_raw = meta.get("completed_steps")
+    completed = set(completed_raw) if isinstance(completed_raw, list) else set()
+
+    def _exists(value: Any) -> bool:
+        return bool(value) and Path(str(value)).expanduser().exists()
+
+    json_path = files.get("transcript_json") or lab_outputs.get("transcript_json")
+    return {
+        "has_meta": bool(meta),
+        "remove_silence": STEP_SILENCE in completed,
+        "subtitles": STEP_TRANSCRIPT in completed and _exists(files.get("transcript")),
+        "json": _exists(json_path),
+        "transcript": _exists(files.get("transcript_txt")),
+    }
+
+
+@router.get("/list-files")
+async def list_files(
+    path: str | None = Query(default=None),
+    profile: str | None = Query(default=None),
+):
+    if not profile:
+        profile = resolve_profile()
+    pub = _load_publish_cfg(profile)
+    raw_path = path or pub.get("video_source_path") or DEFAULT_VIDEO_SOURCE_PATH
+    directory = Path(raw_path).expanduser().resolve()
+    _assert_path_safe(directory, [_source_root(profile)])
+    if not directory.is_dir():
+        return {"files": [], "error": f"Directory not found: {raw_path}"}
+
+    exts = _allowed_extensions(pub)
+
+    # Hide files produced by either pipeline (short_publish or Video Lab).
+    produced: set[str] = set()
+    for meta_file in directory.glob("*-meta.json"):
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for value in (meta.get("files") or {}).values():
+            if value:
+                produced.add(str(Path(str(value)).expanduser().resolve()))
+
+    entries = []
+    for file in directory.iterdir():
+        if not file.is_file() or file.suffix.lower() not in exts:
+            continue
+        if _INTERMEDIATE_RE.search(file.stem) or is_no_signature_source(file):
+            continue
+        if str(file.resolve()) in produced:
+            continue
+        entries.append(file)
+    entries.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+
+    files = []
+    for file in entries:
+        files.append(
+            {
+                "name": file.name,
+                "path": str(file),
+                "mtime": file.stat().st_mtime,
+                "duration": await _get_video_duration_cli(str(file)),
+                "kind": "audio" if _is_audio(file) else "video",
+                "processed": _meta_summary(_load_meta(file)),
+            }
+        )
+    return {"files": files, "source_path": str(directory)}
+
+
+@router.get("/meta")
+async def get_meta(file: str = Query(...), profile: str | None = Query(default=None)):
+    if not profile:
+        profile = resolve_profile()
+    path = Path(file).expanduser().resolve()
+    _assert_path_safe(path, [_source_root(profile)])
+    meta = _load_meta(path)
+    meta_file = _meta_path(path)
+    return {
+        "meta": meta,
+        "meta_path": str(meta_file) if meta_file.exists() else "",
+        "processed": _meta_summary(meta),
+    }
+
+
+@router.get("/preview")
+async def preview(file: str = Query(...), profile: str | None = Query(default=None)):
+    if not profile:
+        profile = resolve_profile()
+    path = Path(file).expanduser().resolve()
+    _assert_path_safe(path, [_source_root(profile)])
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    mime = _MIME.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(
+        str(path),
+        media_type=mime,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# ── API: start + status ─────────────────────────────────────────────────────
+
+
+class StartRequest(BaseModel):
+    source: str
+    do_remove_silence: bool = True
+    do_extract_subtitles: bool = True
+    do_extract_json: bool = False
+    do_extract_txt: bool = False
+    transcript_engine: str = "local"
+    use_modal: bool = True
+    language: str = ""
+    model: str = ""
+    profile: str = ""
+    # Optional per-run overrides of the video config's remove_silence values.
+    # None means "let the CLI use its effective default" (config file > code).
+    silence_threshold: float | None = None
+    silence_min_duration: float | None = None
+
+
+def _build_steps(req: StartRequest) -> list[LabStep]:
+    steps: list[LabStep] = []
+    if req.do_remove_silence:
+        label = "Remove silence"
+        bits = []
+        if req.silence_threshold is not None:
+            bits.append(f"threshold {req.silence_threshold:g} dB")
+        if req.silence_min_duration is not None:
+            bits.append(f"min {req.silence_min_duration:g} ms")
+        if bits:
+            label += " (" + ", ".join(bits) + ")"
+        steps.append(LabStep(label))
+    formats = []
+    if req.do_extract_subtitles:
+        formats.append("ASS")
+    if req.do_extract_txt:
+        formats.append("TXT")
+    if req.do_extract_json:
+        formats.append("JSON")
+    if formats:
+        label = f"Extract subtitles ({' + '.join(formats)})"
+        if req.transcript_engine == "groq":
+            label += " · Groq"
+        steps.append(LabStep(label))
+    return steps
+
+
+def _operations(req: StartRequest) -> list[str]:
+    operations = []
+    if req.do_remove_silence:
+        operations.append("remove_silence")
+    if req.do_extract_subtitles:
+        operations.append("extract_subtitles")
+    if req.do_extract_json:
+        operations.append("extract_json")
+    if req.do_extract_txt:
+        operations.append("extract_txt")
+    return operations
+
+
+@router.post("/start")
+async def start(req: StartRequest):
+    profile = req.profile or resolve_profile()
+    source = _validate_source(req.source, profile)
+
+    engine = (req.transcript_engine or "local").strip().lower()
+    if engine not in ("local", "groq"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown transcript engine {req.transcript_engine!r}; expected 'local' or 'groq'",
+        )
+    operations = _operations(req)
+    if not operations:
+        raise HTTPException(status_code=400, detail="Select at least one operation")
+    if _is_audio(source) and req.do_remove_silence:
+        raise HTTPException(
+            status_code=400,
+            detail="Remove silence is not supported for audio-only files; "
+                   "uncheck it or pick a video.",
+        )
+    if _is_busy():
+        raise HTTPException(status_code=409, detail="A Video Lab job is already running")
+
+    pub = _load_publish_cfg(profile)
+    job = LabJob(
+        job_id=str(uuid.uuid4()),
+        source=str(source),
+        profile=profile,
+        language=req.language or str(pub.get("language", "fr")),
+        model=req.model or str(pub.get("model", "medium")),
+        transcript_engine=engine,
+        use_modal=req.use_modal,
+        do_remove_silence=req.do_remove_silence,
+        do_extract_subtitles=req.do_extract_subtitles,
+        do_extract_json=req.do_extract_json,
+        do_extract_txt=req.do_extract_txt,
+        steps=_build_steps(req),
+        operations=operations,
+    )
+    _jobs[job.job_id] = job
+    asyncio.create_task(_run_job(job))
+    return {"job_id": job.job_id}
+
+
+@router.get("/status/{job_id}")
+async def status(job_id: str):
+    job = _jobs.get(job_id)
+    if not job:
+        # Terminal answer so a browser never polls a 404 forever after a restart.
+        return {
+            "job_id": job_id,
+            "status": "done",
+            "gone": True,
+            "steps": [],
+            "files": {},
+            "meta_path": "",
+            "error": "",
+            "operations": [],
+        }
+    return job.to_dict()

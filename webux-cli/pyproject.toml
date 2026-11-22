@@ -31,6 +31,7 @@ voiceboard = "webux.voiceboard.register:register"
 usage = "webux.usage.register:register"
 charisma = "webux.charisma.register:register"
 soundlab = "webux.soundlab.register:register"
+video_lab = "webux.video_lab.register:register"
 
 [tool.setuptools]
 packages = [
@@ -48,6 +49,7 @@ packages = [
     "webux.usage",
     "webux.charisma",
     "webux.soundlab",
+    "webux.video_lab",
     "commands",
     "commands.serve",
 ]
