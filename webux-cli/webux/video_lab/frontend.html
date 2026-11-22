@@ -476,6 +476,22 @@ function renderResults(data){
         <a download href="${API}/preview?file=${encodeURIComponent(path)}&profile=${encodeURIComponent(pageProfile())}">${esc(name)}</a>
       </div>`;
     });
+
+  // Add silence removal stats if available
+  if (data.do_remove_silence && data.source_duration != null && data.silenced_duration != null){
+    const src = fmtDuration(data.source_duration);
+    const dst = fmtDuration(data.silenced_duration);
+    const pct = data.source_duration > 0
+      ? Math.round((1 - data.silenced_duration / data.source_duration) * 100)
+      : 0;
+    rows.unshift(
+      `<div class="result-row silence-stats">
+        <span>Silence removed</span>
+        <span>${src} → ${dst} <span class="pct">(−${pct}%)</span></span>
+      </div>`
+    );
+  }
+
   if (!rows.length){
     card.style.display = 'none';
     return;

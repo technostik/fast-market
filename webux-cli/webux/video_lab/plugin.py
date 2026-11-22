@@ -206,6 +206,8 @@ class LabJob:
     final_file: str = ""
     start_time: float = field(default_factory=time.time)
     end_time: float | None = None
+    source_duration: float | None = None
+    silenced_duration: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         now = time.time()
@@ -230,6 +232,8 @@ class LabJob:
             "files": self.files,
             "meta_path": self.meta_path,
             "duration_seconds": self.duration_seconds,
+            "source_duration": self.source_duration,
+            "silenced_duration": self.silenced_duration,
             "elapsed_seconds": round((self.end_time or now) - self.start_time, 1),
             "steps": [
                 {
@@ -430,6 +434,9 @@ async def _run_job_core(job: LabJob) -> None:
     job.final_file = current
     step_index = 0
 
+    # Capture source duration before any processing
+    job.source_duration = await _get_video_duration_cli(current)
+
     if job.do_remove_silence:
         step = job.steps[step_index]
         step_index += 1
@@ -444,6 +451,8 @@ async def _run_job_core(job: LabJob) -> None:
             cmd.append("--modal")
         rc = await _run_step(job, step, cmd)
         await _finish_step(step, rc, [out_path])
+        # Capture silenced video duration
+        job.silenced_duration = await _get_video_duration_cli(str(out_path))
         current = str(out_path)
         job.final_file = current
         job.files["no_silence"] = str(out_path)
