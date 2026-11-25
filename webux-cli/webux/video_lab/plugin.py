@@ -453,6 +453,11 @@ async def _run_job_core(job: LabJob) -> None:
         await _finish_step(step, rc, [out_path])
         # Capture silenced video duration
         job.silenced_duration = await _get_video_duration_cli(str(out_path))
+        # Add min:sec format to step output
+        if job.silenced_duration:
+            mins = int(job.silenced_duration // 60)
+            secs = int(job.silenced_duration % 60)
+            step.output += f"\n⏱ Silenced: {job.silenced_duration:.0f}s ≈ {mins}:{secs:02d}"
         current = str(out_path)
         job.final_file = current
         job.files["no_silence"] = str(out_path)

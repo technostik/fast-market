@@ -412,7 +412,7 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
                 s0.end_time = time.time(); s0.status = "error"
                 s0.output += f"\nvideo too long (incl. signature): {duration:.0f}s > {effective_limit:.0f}s"
                 job.status = "error"; _save_meta(job); return
-            s0.output += f"\n⏱ Duration: {duration:.0f}s (limit {effective_limit:.0f}s incl. signature)"
+            s0.output += f"\n⏱ Duration: {_duration_label(duration)} (limit {_duration_label(effective_limit)} incl. signature)"
             current_video = out_path
             job.files["no_silence"] = out_path
         else:

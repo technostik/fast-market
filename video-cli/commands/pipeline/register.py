@@ -9,6 +9,13 @@ from commands.remove_silence.config import DEFAULT_THRESHOLD, resolve_rhythm_par
 from commands.remove_silence.transcript import DEFAULT_MIN_SILENCE_DURATION
 
 
+def _format_duration(seconds: float) -> str:
+    """Format seconds as '125s ≈ 2:05'."""
+    mins = int(seconds // 60)
+    secs = int(seconds % 60)
+    return f"{seconds:.0f}s ≈ {mins}:{secs:02d}"
+
+
 def register(plugin_manifests: dict) -> CommandManifest:
     @click.command("pipeline")
     @click.argument("input_file", type=click.Path(exists=True))
@@ -36,7 +43,7 @@ def register(plugin_manifests: dict) -> CommandManifest:
         min_silence_duration: float | None,
         modal: bool,
     ):
-        """Run remove-silence -> extract-transcript -> burn-subtitles."""
+        """Run remove-silence -> extract-transcript -> burn-subtitles. Stops if result > 3 min (Shorts limit)."""
         input_path = Path(input_file).resolve()
         d = Path(workdir).resolve() if workdir else input_path.parent
         d.mkdir(parents=True, exist_ok=True)
@@ -52,6 +59,9 @@ def register(plugin_manifests: dict) -> CommandManifest:
         threshold = rhythm["threshold"]
         min_silence = rhythm["min_silence_duration"]
 
+        # YouTube Shorts hard limit
+        SHORTS_MAX_SECONDS = 180.0
+
         if modal:
             try:
                 from modal_client.app import app
@@ -64,6 +74,15 @@ def register(plugin_manifests: dict) -> CommandManifest:
                     input_path.read_bytes(), input_path.name, True, threshold, min_silence,
                     True, None, True, language, model, font_size, False,
                 )
+            orig_dur = result.get("original_duration")
+            final_dur = result.get("final_duration")
+            if final_dur is not None:
+                click.echo(f"⏱ Duration: {_format_duration(final_dur)} (was {_format_duration(orig_dur)} before silence removal)", err=True)
+                if final_dur > SHORTS_MAX_SECONDS:
+                    raise click.ClickException(
+                        f"Pipeline stopped: video duration {final_dur:.0f}s exceeds {SHORTS_MAX_SECONDS:.0f}s Shorts limit "
+                        f"(source {orig_dur:.0f}s → processed {final_dur:.0f}s). Not a Short."
+                    )
             output_path.write_bytes(result["video_bytes"])
             if result.get("ass_bytes"):
                 ass_path.write_bytes(result["ass_bytes"])
@@ -72,7 +91,13 @@ def register(plugin_manifests: dict) -> CommandManifest:
             from commands.extract_transcript.register import generate_karaoke_ass
             from commands.burn_subtitles.register import burn_ass_subtitles
             click.echo("Removing silence...", err=True)
-            remove_silence_simple(str(input_path), str(no_silence), threshold, min_silence_duration=min_silence, progress_cb=None)
+            _, orig_dur, final_dur = remove_silence_simple(str(input_path), str(no_silence), threshold, min_silence_duration=min_silence, progress_cb=None)
+            click.echo(f"⏱ Duration: {_format_duration(final_dur)} (was {_format_duration(orig_dur)} before silence removal)", err=True)
+            if final_dur > SHORTS_MAX_SECONDS:
+                raise click.ClickException(
+                    f"Pipeline stopped: video duration {final_dur:.0f}s exceeds {SHORTS_MAX_SECONDS:.0f}s Shorts limit "
+                    f"(source {orig_dur:.0f}s → processed {final_dur:.0f}s). Not a Short."
+                )
             click.echo("Extracting transcript...", err=True)
             generate_karaoke_ass(str(no_silence), str(ass_path), language, model, font_size, progress_cb=None)
             click.echo("Burning subtitles...", err=True)
