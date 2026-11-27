@@ -9,11 +9,32 @@ from commands.remove_silence.config import DEFAULT_THRESHOLD, resolve_rhythm_par
 from commands.remove_silence.transcript import DEFAULT_MIN_SILENCE_DURATION
 
 
-def _format_duration(seconds: float) -> str:
-    """Format seconds as '125s ≈ 2:05'."""
+# YouTube Shorts hard limit. The pipeline stops before transcription when the
+# silenced clip is longer than this — it is not a Short.
+SHORTS_MAX_SECONDS = 180.0
+
+
+def _format_duration(seconds: float | None) -> str:
+    """Format seconds as '125s ≈ 2:05'. Missing values stay readable."""
+    if seconds is None:
+        return "?"
     mins = int(seconds // 60)
     secs = int(seconds % 60)
     return f"{seconds:.0f}s ≈ {mins}:{secs:02d}"
+
+
+def shorts_limit_error(seconds: float | None, *, limit: float = SHORTS_MAX_SECONDS) -> str | None:
+    """Return the stop message when the silenced clip is over the Shorts limit.
+
+    ``None`` and a length at or under the limit are allowed. Strictly over stops
+    the pipeline before transcription or subtitle burn.
+    """
+    if seconds is None or seconds <= limit:
+        return None
+    return (
+        f"Pipeline stopped: video length {_format_duration(seconds)} exceeds "
+        f"{limit:.0f}s Shorts limit. Not a Short."
+    )
 
 
 def register(plugin_manifests: dict) -> CommandManifest:
@@ -59,9 +80,6 @@ def register(plugin_manifests: dict) -> CommandManifest:
         threshold = rhythm["threshold"]
         min_silence = rhythm["min_silence_duration"]
 
-        # YouTube Shorts hard limit
-        SHORTS_MAX_SECONDS = 180.0
-
         if modal:
             try:
                 from modal_client.app import app
@@ -76,13 +94,16 @@ def register(plugin_manifests: dict) -> CommandManifest:
                 )
             orig_dur = result.get("original_duration")
             final_dur = result.get("final_duration")
-            if final_dur is not None:
-                click.echo(f"⏱ Duration: {_format_duration(final_dur)} (was {_format_duration(orig_dur)} before silence removal)", err=True)
-                if final_dur > SHORTS_MAX_SECONDS:
-                    raise click.ClickException(
-                        f"Pipeline stopped: video duration {final_dur:.0f}s exceeds {SHORTS_MAX_SECONDS:.0f}s Shorts limit "
-                        f"(source {orig_dur:.0f}s → processed {final_dur:.0f}s). Not a Short."
-                    )
+            click.echo(
+                f"⏱ Video length: {_format_duration(final_dur)} "
+                f"(was {_format_duration(orig_dur)} before silence removal)",
+                err=True,
+            )
+            limit_error = result.get("error") or shorts_limit_error(final_dur)
+            if result.get("stopped") or limit_error:
+                raise click.ClickException(
+                    limit_error or "Pipeline stopped: video is over the 3-minute Shorts limit. Not a Short."
+                )
             output_path.write_bytes(result["video_bytes"])
             if result.get("ass_bytes"):
                 ass_path.write_bytes(result["ass_bytes"])
@@ -92,17 +113,21 @@ def register(plugin_manifests: dict) -> CommandManifest:
             from commands.burn_subtitles.register import burn_ass_subtitles
             click.echo("Removing silence...", err=True)
             _, orig_dur, final_dur = remove_silence_simple(str(input_path), str(no_silence), threshold, min_silence_duration=min_silence, progress_cb=None)
-            click.echo(f"⏱ Duration: {_format_duration(final_dur)} (was {_format_duration(orig_dur)} before silence removal)", err=True)
-            if final_dur > SHORTS_MAX_SECONDS:
-                raise click.ClickException(
-                    f"Pipeline stopped: video duration {final_dur:.0f}s exceeds {SHORTS_MAX_SECONDS:.0f}s Shorts limit "
-                    f"(source {orig_dur:.0f}s → processed {final_dur:.0f}s). Not a Short."
-                )
+            click.echo(
+                f"⏱ Video length: {_format_duration(final_dur)} "
+                f"(was {_format_duration(orig_dur)} before silence removal)",
+                err=True,
+            )
+            limit_error = shorts_limit_error(final_dur)
+            if limit_error:
+                raise click.ClickException(limit_error)
             click.echo("Extracting transcript...", err=True)
             generate_karaoke_ass(str(no_silence), str(ass_path), language, model, font_size, progress_cb=None)
             click.echo("Burning subtitles...", err=True)
             burn_ass_subtitles(str(no_silence), str(ass_path), str(output_path), font_size, progress_cb=None)
 
+        # Last status line is the clip length, not how long the command ran.
+        click.echo(f"⏱ Video length: {_format_duration(final_dur)}", err=True)
         click.echo(str(output_path))
 
     return CommandManifest(name="pipeline", click_command=pipeline_cmd)

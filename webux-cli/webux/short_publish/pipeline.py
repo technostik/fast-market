@@ -398,6 +398,10 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
             if await _run_tracked(job, s0, *cmd):
                 return
             duration = await _get_video_duration(out_path)
+            # Publish the clip length now, so the pool row shows video time
+            # (min:sec) instead of how long this step took to run.
+            job.upload_duration_seconds = duration
+            set_item_upload_duration(job.source, duration)
             # Subtract the signature video length: it is appended later (step 3)
             # and would otherwise push the final upload past YouTube's 3-min limit.
             sig_duration = 0.0
@@ -410,9 +414,18 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
             effective_limit = _effective_limit_seconds(sig_duration)
             if duration > effective_limit:
                 s0.end_time = time.time(); s0.status = "error"
-                s0.output += f"\nvideo too long (incl. signature): {duration:.0f}s > {effective_limit:.0f}s"
-                job.status = "error"; _save_meta(job); return
-            s0.output += f"\n⏱ Duration: {_duration_label(duration)} (limit {_duration_label(effective_limit)} incl. signature)"
+                s0.output += (
+                    f"\n⏱ Video length: {_duration_label(duration)} — stopped, over "
+                    f"{_duration_label(effective_limit)} Shorts limit (incl. signature). Not a Short."
+                )
+                job.status = "error"
+                job.end_time = time.time()
+                _save_meta(job)
+                return
+            s0.output += (
+                f"\n⏱ Video length: {_duration_label(duration)} "
+                f"(limit {_duration_label(effective_limit)} incl. signature)"
+            )
             current_video = out_path
             job.files["no_silence"] = out_path
         else:

@@ -1513,7 +1513,7 @@ async function refreshPool() {
       html += '<div style="font-size:11px;color:var(--dim);margin-top:2px;">';
       item.job.steps.forEach(s => {
         const icon = s.status === 'done' ? '✅' : (s.status === 'running' ? '⏳' : (s.status === 'error' ? '❌' : '○'));
-        const durTag = (s.name === 'Upload to YouTube' && uploadDur != null)
+        const durTag = (uploadDur != null && (s.name === 'Upload to YouTube' || s.name === 'Remove silence'))
           ? ` ⏱ ${fmtDuration(uploadDur)}`
           : '';
         html += `${icon} ${s.name}${durTag} `;
@@ -1548,9 +1548,10 @@ async function refreshPool() {
         html += `<div style="font-size:11px;color:var(--err,#e06c75);margin-top:2px;white-space:pre-wrap;word-break:break-word;">⚠ ${item.error_message}</div>`;
       }
 
-      const timeVal = (item.elapsed_seconds != null) ? item.elapsed_seconds : (item.job && item.job.elapsed_seconds != null ? item.job.elapsed_seconds : null);
-      if (timeVal != null) {
-        html += `<div style="font-size:11px;color:var(--dim);">⏱ ${timeVal}s</div>`;
+      // End of the row is the clip length, never how long the pipeline took.
+      if (uploadDur != null) {
+        const over = uploadDur > SHORTS_MAX_SECONDS;
+        html += `<div style="font-size:11px;color:${over ? '#e06c75' : 'var(--dim)'};">⏱ video ${fmtDuration(uploadDur)}${over ? ' ⚠️ over 3:00' : ''}</div>`;
       }
     }
 

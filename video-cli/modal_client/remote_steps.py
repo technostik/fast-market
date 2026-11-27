@@ -64,6 +64,29 @@ def _run_media_pipeline_impl(
             current_path, original_duration, final_duration = _remove_silence(
                 current_path, out_path, threshold, min_silence_duration
             )
+            # Stop before the expensive steps when this is not a Short. Callers
+            # that only remove silence (do_transcribe/do_burn both false) still
+            # return the trimmed file.
+            if (
+                final_duration is not None
+                and final_duration > 180.0
+                and (do_transcribe or do_burn_subtitles)
+            ):
+                with open(current_path, "rb") as f:
+                    silenced = f.read()
+                return {
+                    "video_bytes": silenced,
+                    "video_name": Path(current_path).name,
+                    "ass_bytes": b"",
+                    "ass_txt": "",
+                    "original_duration": original_duration,
+                    "final_duration": final_duration,
+                    "stopped": True,
+                    "error": (
+                        f"Pipeline stopped: video length {final_duration:.0f}s exceeds "
+                        "180s Shorts limit. Not a Short."
+                    ),
+                }
 
         # ── Step 1: Transcribe → ASS ──────────────────────────────────────────
         ass_path = os.path.join(tmpdir, f"{stem}.ass")

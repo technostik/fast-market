@@ -443,16 +443,28 @@ const STEP_ICON = { pending: '⏳', running: '⏵', done: '✅', skipped: '⏭',
 function renderSteps(data){
   const steps = data.steps || [];
   const box = document.getElementById('steps');
+  const videoSecs = data.silenced_duration != null
+    ? data.silenced_duration
+    : (data.status !== 'running' ? data.duration_seconds : null);
   box.innerHTML = steps.map(s => {
-    const elapsed = s.elapsed_seconds != null ? ` · ${s.elapsed_seconds}s` : '';
+    const isSilence = String(s.name || '').indexOf('Remove silence') === 0;
+    const videoLen = (isSilence && data.silenced_duration)
+      ? ` · ⏱ ${fmtDuration(data.silenced_duration)}`
+      : '';
     return `<div class="step ${esc(s.status)}">
       <div class="icon">${STEP_ICON[s.status] || '•'}</div>
       <div class="body">
         <div class="name">${esc(s.name)}</div>
-        <div class="meta">${esc(s.status)}${elapsed}</div>
+        <div class="meta">${esc(s.status)}${videoLen}</div>
       </div>
     </div>`;
-  }).join('');
+  }).join('') + (videoSecs ? `<div class="step done">
+      <div class="icon">⏱</div>
+      <div class="body">
+        <div class="name">Video length</div>
+        <div class="meta">${fmtDuration(videoSecs)}${videoSecs > 180 ? ' ⚠️ over 3:00' : ''}</div>
+      </div>
+    </div>` : '');
   document.getElementById('console').textContent = steps
     .filter(s => s.output)
     .map(s => `── ${s.name} ──\n${s.output}`)
