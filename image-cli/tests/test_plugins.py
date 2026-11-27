@@ -801,3 +801,46 @@ class TestRepairBnbMetaState:
         module = Tiny()
         repaired = Qwen21EnginePlugin._repair_bnb_meta_state(module)
         assert repaired == 0
+
+
+class TestBnbMetaOffload:
+    """Sequential offload must not park a shared bnb quant_state on meta."""
+
+    def test_meta_park_keeps_shared_quant_state_on_cpu(self):
+        import torch
+        from bitsandbytes.nn import Linear4bit
+
+        from plugins.quant_utils import install_bnb_meta_offload_fix
+
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA required to quantize a Linear4bit")
+
+        install_bnb_meta_offload_fix()
+        layer = Linear4bit(
+            64, 64, bias=False, quant_type="nf4", compute_dtype=torch.bfloat16
+        ).cuda()
+        # First CUDA forward quantizes the fp weight in place.
+        layer(torch.randn(2, 64, device="cuda", dtype=torch.bfloat16))
+        weight = layer.weight
+        assert weight.bnb_quantized is True
+        assert not weight.quant_state.code.is_meta
+
+        # Same sharing accelerate's offload stash creates via param.to("cpu").
+        stashed = weight.to("cpu")
+        assert stashed.quant_state is weight.quant_state
+
+        parked = weight.to("meta")
+        assert parked.data.is_meta
+        assert not stashed.quant_state.code.is_meta
+        assert stashed.quant_state.code.device.type == "cpu"
+
+        # The hook rebuilds the live param from the meta param's kwargs,
+        # then moves that quant_state to the GPU. This is the call that
+        # raised "Cannot copy out of meta tensor" before the fix.
+        kwargs = parked.__dict__.copy()
+        restored = type(parked)(
+            stashed.data, requires_grad=False, **kwargs
+        ).to("cuda")
+        assert restored.bnb_quantized is True
+        assert restored.quant_state.code.device.type == "cuda"
+        assert not restored.quant_state.code.is_meta

@@ -1,9 +1,9 @@
 """Shared helpers for local-engine weight quantization.
 
-Only the bitsandbytes state repair lives here for now: it is the one piece
-both quantized CUDA loaders (qwen21, flux3) need verbatim, and getting it
-wrong only shows up as "Cannot copy out of meta tensor" at the first
-offload hook, thousands of lines away from the cause.
+The bitsandbytes state helpers live here: both quantized CUDA loaders
+(qwen21, flux3) need them verbatim, and getting them wrong only shows up
+as "Cannot copy out of meta tensor" at the first offload hook, thousands
+of lines away from the cause.
 """
 
 from __future__ import annotations
@@ -64,3 +64,62 @@ def repair_bnb_meta_state(module: Any) -> tuple[int, int]:
         else:
             skipped += 1
     return repaired, skipped
+
+
+_BNB_META_OFFLOAD_INSTALLED = False
+
+
+def install_bnb_meta_offload_fix() -> None:
+    """Keep bnb 4-bit quant stats off the meta device during sequential offload.
+
+    ``Params4bit.to`` moves ``quant_state`` in place and the returned
+    parameter shares that object. Accelerate's sequential offload stashes
+    ``param.to("cpu")`` and then parks the live weight on meta, so the
+    shared ``code`` / ``absmax`` become meta tensors. The next forward
+    tries to copy them back to the GPU and dies with "Cannot copy out of
+    meta tensor". Parking the stats on CPU instead leaves the stash
+    restorable. Idempotent.
+    """
+    global _BNB_META_OFFLOAD_INSTALLED
+    if _BNB_META_OFFLOAD_INSTALLED:
+        return
+
+    try:
+        import torch
+        from bitsandbytes.nn.modules import Params4bit
+    except ImportError:
+        return
+
+    original_to = Params4bit.to
+
+    def to(self, *args, **kwargs):
+        device, _dtype, _non_blocking, _memory_format = torch._C._nn._parse_to(
+            *args, **kwargs
+        )
+        quant_state = getattr(self, "quant_state", None)
+        if (
+            device is not None
+            and getattr(device, "type", None) == "meta"
+            and getattr(self, "bnb_quantized", False)
+            and quant_state is not None
+        ):
+            code = getattr(quant_state, "code", None)
+            # Already poisoned: moving it would raise, and there is nothing
+            # left to restore. Still avoid a second in-place trip to meta.
+            if not (isinstance(code, torch.Tensor) and code.is_meta):
+                quant_state.to("cpu")
+            data = torch.nn.Parameter.to(self, device="meta")
+            return Params4bit(
+                data,
+                requires_grad=self.requires_grad,
+                quant_state=quant_state,
+                blocksize=self.blocksize,
+                compress_statistics=self.compress_statistics,
+                quant_type=self.quant_type,
+                quant_storage=self.quant_storage,
+                bnb_quantized=self.bnb_quantized,
+            )
+        return original_to(self, *args, **kwargs)
+
+    Params4bit.to = to
+    _BNB_META_OFFLOAD_INSTALLED = True

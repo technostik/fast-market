@@ -11,7 +11,7 @@ from PIL import Image
 
 from core.models import EngineConfig, ImageGenRequest
 from plugins.base import ImageEnginePlugin
-from plugins.quant_utils import repair_bnb_meta_state
+from plugins.quant_utils import install_bnb_meta_offload_fix, repair_bnb_meta_state
 
 if TYPE_CHECKING:
     from diffusers import QwenImage21Pipeline
@@ -283,7 +283,11 @@ class Qwen21EnginePlugin(ImageEnginePlugin):
 
         # Sequential offload streams submodule-by-submodule (lowest peak
         # VRAM). NOTE: incompatible with quanto int8 weights (meta-device
-        # rebuild fails) — int8 uses static dispatch instead, never this path.
+        # rebuild fails) — quanto never takes this path. bnb 4-bit does, and
+        # its quant_state must stay on CPU while the packed weight is parked
+        # on meta, or the first forward dies copying a meta tensor.
+        if (self.config.quantization or "none").lower() in ("int4", "int8"):
+            install_bnb_meta_offload_fix()
         if hasattr(pipe, "enable_sequential_cpu_offload"):
             try:
                 pipe.enable_sequential_cpu_offload()
