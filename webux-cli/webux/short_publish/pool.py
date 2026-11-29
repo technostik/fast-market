@@ -63,6 +63,8 @@ class PoolItem:
     # Duration (seconds) of the final video that was/has been uploaded to YouTube.
     # Persisted from job.upload_duration_seconds so it survives processing end.
     upload_duration_seconds: Optional[float] = None
+    # Pre-signature clip length (cut + silence removal). Shown on a finished row.
+    trimmed_duration_seconds: Optional[float] = None
 
 
 _pool: list[PoolItem] = []
@@ -122,6 +124,7 @@ def _load_pool_from_disk():
                 retry_from_step=item.get("retry_from_step"),
                 duration_seconds=item.get("duration_seconds"),
                 upload_duration_seconds=item.get("upload_duration_seconds"),
+                trimmed_duration_seconds=item.get("trimmed_duration_seconds"),
             )
             for item in data.get("items", [])
             # never treat a no_signature_* intermediate as a pool source
@@ -169,6 +172,7 @@ def _save_pool_to_disk():
                 "retry_from_step": it.retry_from_step,
                 "duration_seconds": it.duration_seconds,
                 "upload_duration_seconds": it.upload_duration_seconds,
+                "trimmed_duration_seconds": it.trimmed_duration_seconds,
             }
             for it in _pool
         ]
@@ -391,6 +395,96 @@ def set_item_upload_duration(source: str, seconds: float) -> None:
             return
 
 
+def set_item_trimmed_duration(source: str, seconds: float) -> None:
+    """Store the pre-signature clip length so a finished row can show it."""
+    src = str(Path(source).expanduser().resolve())
+    for it in _pool:
+        if it.source == src:
+            it.trimmed_duration_seconds = seconds
+            _save_pool_to_disk()
+            return
+
+
+def _positive_seconds(seconds) -> Optional[float]:
+    """A measured length. 0 is a failed probe, not a real duration."""
+    if isinstance(seconds, (int, float)) and seconds > 0:
+        return float(seconds)
+    return None
+
+
+def _remember_upload_duration(it: PoolItem, seconds: float) -> float:
+    """Keep a recovered length on the pool item and replace a stored 0 in the meta.
+
+    Do not write ``.publish-pool.json`` from here. ``get_pool_state()`` is a
+    read, and tests replace the in-memory pool: a save on this path overwrote
+    the real pool with a fixture item.
+    """
+    it.upload_duration_seconds = seconds
+    meta_path = _meta_path(it.source)
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not _positive_seconds(meta.get("upload_duration_seconds")):
+                meta["upload_duration_seconds"] = seconds
+                meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    return seconds
+
+
+def _recover_upload_duration(it: PoolItem) -> Optional[float]:
+    """Length of the file that was or would be uploaded.
+
+    A stored 0 comes from the broken ffprobe flags and must be re-probed.
+    Never fall back to the source-file length.
+    """
+    known = _positive_seconds(it.upload_duration_seconds)
+    if known:
+        return known
+    meta = _load_meta(it.source)
+    known = _positive_seconds(meta.get("upload_duration_seconds"))
+    if known:
+        return _remember_upload_duration(it, known)
+    files = meta.get("files") or {}
+    for key in ("final_video", "no_signature", "subtitled", "no_silence"):
+        path = str(files.get(key) or "")
+        if not path or not Path(path).expanduser().exists():
+            continue
+        seconds = _get_video_duration_cli_sync(str(Path(path).expanduser()))
+        if seconds > 0:
+            return _remember_upload_duration(it, seconds)
+    return None
+
+
+def _backfill_trimmed_duration(it: PoolItem) -> Optional[float]:
+    """Recover the pre-signature length for a finished item that predates the field.
+
+    Prefer the meta value, then probe ``files.no_signature`` if that file is
+    still on disk. If no outro was appended, the upload file *is* the trimmed
+    clip. Never guess from the upload length once a signature was concatenated.
+    A stored 0 is a failed probe, not a measured length.
+    """
+    known = _positive_seconds(it.trimmed_duration_seconds)
+    if known:
+        return known
+    meta = _load_meta(it.source)
+    stored = meta.get("trimmed_duration_seconds")
+    if isinstance(stored, (int, float)) and stored > 0:
+        it.trimmed_duration_seconds = float(stored)
+        return it.trimmed_duration_seconds
+    files = meta.get("files") or {}
+    no_sig = str(files.get("no_signature") or "")
+    if no_sig and Path(no_sig).expanduser().exists():
+        seconds = _get_video_duration_cli_sync(str(Path(no_sig).expanduser()))
+        if seconds > 0:
+            it.trimmed_duration_seconds = seconds
+            return seconds
+    if files.get("signature_appended") != "1" and _positive_seconds(it.upload_duration_seconds):
+        it.trimmed_duration_seconds = it.upload_duration_seconds
+        return it.trimmed_duration_seconds
+    return None
+
+
 def set_item_upload_result(
     source: str,
     profile: str = "",
@@ -501,8 +595,16 @@ def get_pool_state() -> dict:
                 item_dict["job"] = job.to_dict()
                 if job.upload_duration_seconds is not None:
                     item_dict["upload_duration_seconds"] = job.upload_duration_seconds
-        if item_dict.get("upload_duration_seconds") is None:
-            item_dict["upload_duration_seconds"] = it.upload_duration_seconds
+                if job.trimmed_duration_seconds is not None:
+                    item_dict["trimmed_duration_seconds"] = job.trimmed_duration_seconds
+        if not _positive_seconds(item_dict.get("upload_duration_seconds")):
+            item_dict["upload_duration_seconds"] = _recover_upload_duration(it)
+        if item_dict.get("trimmed_duration_seconds") is None:
+            item_dict["trimmed_duration_seconds"] = (
+                it.trimmed_duration_seconds
+                if it.trimmed_duration_seconds is not None
+                else _backfill_trimmed_duration(it)
+            )
         items.append(item_dict)
 
     return {
@@ -573,9 +675,11 @@ async def _pool_worker():
             next_item.retry_from_step = None
             await _run_job_safely(_run_pipeline_from(job, from_step), job)
 
-            # Persist the measured upload-video duration so it survives processing end.
-            if getattr(job, "upload_duration_seconds", None) is not None:
+            # Persist measured durations so they survive processing end.
+            if isinstance(getattr(job, "upload_duration_seconds", None), (int, float)) and job.upload_duration_seconds > 0:
                 next_item.upload_duration_seconds = job.upload_duration_seconds
+            if isinstance(getattr(job, "trimmed_duration_seconds", None), (int, float)) and job.trimmed_duration_seconds > 0:
+                next_item.trimmed_duration_seconds = job.trimmed_duration_seconds
 
             if job.status == "error":
                 next_item.status = "error"

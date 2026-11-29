@@ -29,7 +29,12 @@ from .utils import (
 )
 from .state import set_active_job, clear_active_job, set_active_proc, clear_active_proc
 from ..video_corpus import maybe_add_to_corpus
-from .pool import clear_pool_cut_time, set_item_upload_duration, set_item_upload_result
+from .pool import (
+    clear_pool_cut_time,
+    set_item_trimmed_duration,
+    set_item_upload_duration,
+    set_item_upload_result,
+)
 from common.webux.telegram_targets import (
     DEFAULT_SHORT_ALERT_TEMPLATE,
     render_alert,
@@ -85,13 +90,52 @@ def _duration_label(seconds: float) -> str:
     return f"{seconds:.0f}s ≈ {int(seconds // 60)}:{int(seconds % 60):02d}"
 
 
+def _positive_duration(seconds: float | None) -> float | None:
+    """A measured length. 0 means the probe failed, not a zero-length video."""
+    if isinstance(seconds, (int, float)) and seconds > 0:
+        return float(seconds)
+    return None
+
+
 async def _record_processed_duration(job: Job, video_path: str) -> float:
     """Probe the renamed/concatenated file that will be uploaded, and expose
     that duration on the job (and its pool item) before the upload step runs."""
     seconds = await _get_video_duration(video_path)
+    if not _positive_duration(seconds):
+        return 0.0
     job.upload_duration_seconds = seconds
     set_item_upload_duration(job.source, seconds)
     return seconds
+
+
+async def _record_trimmed_duration(job: Job, video_path: str) -> float:
+    """Probe the pre-signature clip and expose that length on the job and pool item."""
+    seconds = await _get_video_duration(video_path)
+    if not _positive_duration(seconds):
+        return 0.0
+    job.trimmed_duration_seconds = seconds
+    set_item_trimmed_duration(job.source, seconds)
+    return seconds
+
+
+async def _ensure_trimmed_duration(job: Job, content_video: str) -> None:
+    """Record the clip length after cut and silence removal, before the outro.
+
+    ``files.no_signature`` is that clip when a signature was concatenated.
+    Otherwise the content file itself is the trimmed clip — never the upload
+    file once ``signature_appended`` is set, because that file includes the outro.
+    """
+    if _positive_duration(getattr(job, "trimmed_duration_seconds", None)):
+        return
+    no_sig = str(job.files.get("no_signature") or "")
+    if no_sig and Path(no_sig).expanduser().exists():
+        await _record_trimmed_duration(job, str(Path(no_sig).expanduser()))
+        return
+    if str(job.files.get("signature_appended") or "") == "1":
+        return
+    path = str(Path(content_video).expanduser()) if content_video else ""
+    if path and Path(path).exists():
+        await _record_trimmed_duration(job, path)
 
 
 def _abort_if_stopped(job: Job, step) -> bool:
@@ -398,6 +442,13 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
             if await _run_tracked(job, s0, *cmd):
                 return
             duration = await _get_video_duration(out_path)
+            if not _positive_duration(duration):
+                s0.end_time = time.time(); s0.status = "error"
+                s0.output += "\n[error] Could not measure video duration after silence removal."
+                job.status = "error"
+                job.end_time = time.time()
+                _save_meta(job)
+                return
             # Publish the clip length now, so the pool row shows video time
             # (min:sec) instead of how long this step took to run.
             job.upload_duration_seconds = duration
@@ -718,6 +769,10 @@ async def _run_llm_and_upload(job: Job, transcript_path: str, final_video: str, 
             final_video = renamed_path
             job.files["final_video"] = final_video
 
+        # Content file, before the outro is concatenated. A later upload probe
+        # must not replace this with the signature-appended length.
+        await _ensure_trimmed_duration(job, final_video)
+
         # ── Append signature video (optional, modal-aware) ──
         if job.do_add_signature:
             sig_path = pub_cfg.get("signature_video_path", "").strip()
@@ -775,6 +830,12 @@ async def _run_llm_and_upload(job: Job, transcript_path: str, final_video: str, 
         if job.steps[3].status == "pending":
             job.steps[3].status = "skipped"
 
+    # Step 3 may have been skipped (resume / re-upload). Still record the
+    # pre-signature length when the trimmed file is still on disk.
+    await _ensure_trimmed_duration(job, final_video)
+    if from_step > 3 and job.trimmed_duration_seconds is not None:
+        _save_meta(job)
+
     if from_step > 4:
         # Upload already done — skip it, preserve existing status from meta
         if job.steps[4].status == "pending":
@@ -804,6 +865,17 @@ async def _run_llm_and_upload(job: Job, transcript_path: str, final_video: str, 
         # step 0): a retried job may carry a stale duration measured on the
         # original source before silence removal.
         final_duration = await _get_video_duration(final_video)
+        if not _positive_duration(final_duration):
+            s4.end_time = time.time()
+            s4.status = "error"
+            s4.output = (
+                "Upload blocked: could not measure the video duration, "
+                "so it cannot be checked against the 3:00 Shorts limit."
+            )
+            job.status = "error"
+            job.end_time = time.time()
+            _save_meta(job)
+            return
         job.upload_duration_seconds = final_duration
         set_item_upload_duration(job.source, final_duration)
         _save_meta(job)

@@ -156,6 +156,7 @@ def _create_publish_job(source: str, description_prefix: str = "", source_urls: 
         cut_time=cut_time,
         steps=[Step(name=n) for n in STEP_NAMES],
         upload_duration_seconds=meta.get("upload_duration_seconds"),
+        trimmed_duration_seconds=meta.get("trimmed_duration_seconds"),
         files=restored_files,
         title=meta.get("title", ""),
         description=meta.get("description", ""),
@@ -669,6 +670,7 @@ async def resume(req: ResumeRequest):
         description=meta.get("description", ""),
         transcript_text=meta.get("transcript_text", ""),
         upload_duration_seconds=meta.get("upload_duration_seconds"),
+        trimmed_duration_seconds=meta.get("trimmed_duration_seconds"),
     )
     job.pinned_comment_id = str(meta.get("pinned_comment_id", "") or "")
     job.pinned_comment_url = str(meta.get("pinned_comment_url", "") or "")
@@ -943,6 +945,7 @@ async def reupload(req: ReuploadRequest):
         transcript_text=meta.get("transcript_text", ""),
         check_result=meta.get("check_result"),
         upload_duration_seconds=meta.get("upload_duration_seconds"),
+        trimmed_duration_seconds=meta.get("trimmed_duration_seconds"),
     )
     skipped = set(meta.get("skipped_steps", []))
     for i in range(4):
@@ -960,6 +963,14 @@ async def reupload(req: ReuploadRequest):
         "description": description,
         "previous": previous,
     }
+
+
+async def _probe_duration(path: str) -> float | None:
+    """Seconds for a video that is still on disk, or None when it cannot be read."""
+    if not path or not Path(path).expanduser().exists():
+        return None
+    seconds = await _get_video_duration_cli(str(Path(path).expanduser()))
+    return float(seconds) if seconds and seconds > 0 else None
 
 
 @router.post("/review-info")
@@ -984,6 +995,13 @@ async def review_info(body: dict):
     pool_item = find_pool_item(source)
     video_url = meta.get("video_url", "") or (pool_item["video_url"] if pool_item else "")
     studio_url = meta.get("studio_url", "") or (pool_item["studio_url"] if pool_item else "")
+    final_video = str(files.get("final_video") or "")
+    source_duration = await _probe_duration(source)
+    final_duration = await _probe_duration(final_video)
+    if final_duration is None:
+        stored = meta.get("upload_duration_seconds")
+        if isinstance(stored, (int, float)) and stored > 0:
+            final_duration = float(stored)
     return {
         "title": title,
         "description": description,
@@ -995,7 +1013,9 @@ async def review_info(body: dict):
         "pinned_comment_id": meta.get("pinned_comment_id", ""),
         "pinned_comment_url": meta.get("pinned_comment_url", ""),
         "source": source,
-        "final_video": meta.get("files", {}).get("final_video", ""),
+        "final_video": final_video,
+        "source_duration_seconds": source_duration,
+        "final_duration_seconds": final_duration,
     }
 
 

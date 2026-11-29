@@ -140,6 +140,10 @@ def _save_meta(job) -> None:
         meta["upload_duration_seconds"] = job.upload_duration_seconds
     elif existing.get("upload_duration_seconds") is not None:
         meta["upload_duration_seconds"] = existing["upload_duration_seconds"]
+    if getattr(job, "trimmed_duration_seconds", None) is not None:
+        meta["trimmed_duration_seconds"] = job.trimmed_duration_seconds
+    elif existing.get("trimmed_duration_seconds") is not None:
+        meta["trimmed_duration_seconds"] = existing["trimmed_duration_seconds"]
 
     meta["uploads"] = _merge_upload_history(job, existing)
     try:
@@ -278,21 +282,31 @@ def _ass_to_plain_text(ass_path: str) -> str:
 
 
 async def _get_video_duration(path: str) -> float:
+    """Seconds via ffprobe. Returns 0 when the file cannot be measured.
+
+    ffmpeg 8 rejects ``format/duration`` and ``noprint_wrappers:1`` — those
+    flags made every probe return 0, so the Shorts check never fired and the
+    pool row had no length to show. Fall back to ``video duration`` if ffprobe
+    still yields nothing.
+    """
     import subprocess
     result = await asyncio.to_thread(
         subprocess.run,
         [
-            "ffprobe", "-v", "quiet",
-            "-show_entries", "format/duration",
-            "-of", "default=noprint_wrappers:1:nokey=1",
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
             path,
         ],
         capture_output=True, text=True,
     )
     try:
-        return float(result.stdout.strip())
+        seconds = float(result.stdout.strip())
     except ValueError:
-        return 0.0
+        seconds = 0.0
+    if seconds > 0:
+        return seconds
+    return await _get_video_duration_cli(path)
 
 
 _duration_cache: dict[str, tuple[float, float]] = {}  # path -> (mtime, seconds)

@@ -126,8 +126,11 @@ class Job:
     start_time: float = field(default_factory=time.time)
     end_time: float | None = None
     # Duration (seconds) of the final video that will be uploaded to YouTube,
-    # measured right before the upload step runs.
+    # measured right before the upload step runs. Includes the signature outro.
     upload_duration_seconds: float | None = None
+    # Duration (seconds) of the clip after cut and silence removal, before the
+    # signature outro is appended. This is what the finished pool row shows.
+    trimmed_duration_seconds: float | None = None
     # True only for jobs created by the run form / pool item, i.e. the jobs that
     # own the do_remove_silence / do_burn_subtitles / use_modal choices. Resume,
     # redo post-publish and re-upload keep the values recorded by the first run.
@@ -156,6 +159,7 @@ class Job:
             "start_time": self.start_time,
             "elapsed_seconds": round(job_elapsed, 1),
             "upload_duration_seconds": self.upload_duration_seconds,
+            "trimmed_duration_seconds": self.trimmed_duration_seconds,
             "steps": [
                 {
                     "name": s.name,

@@ -544,11 +544,11 @@
     </div>
     <div id="reviewSourceSection" class="review-section" style="display:none;">
       <strong>Source:</strong>
-      <div><a id="reviewSourceLink" href="#" style="color:var(--link);font-size:12px;"></a></div>
+      <div><a id="reviewSourceLink" href="#" style="color:var(--link);font-size:12px;"></a> <span id="reviewSourceDuration" style="color:var(--dim);font-size:12px;"></span></div>
     </div>
     <div id="reviewFinalVideoSection" class="review-section" style="display:none;">
       <strong>Final video:</strong>
-      <div><a id="reviewFinalVideoLink" href="#" style="color:var(--link);font-size:12px;"></a></div>
+      <div><a id="reviewFinalVideoLink" href="#" style="color:var(--link);font-size:12px;"></a> <span id="reviewFinalDuration" style="color:var(--dim);font-size:12px;"></span></div>
     </div>
     <div class="review-section">
       <strong>Transcript:</strong>
@@ -730,6 +730,24 @@ function fmtDuration(secs) {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function fmtMinSec(secs) {
+  if (secs == null || secs <= 0) return '';
+  const total = Math.round(secs);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, '0')} min ${String(s).padStart(2, '0')} s`;
+}
+
+function poolDurationBadge(secs) {
+  const label = fmtDuration(secs);
+  if (!label) return '';
+  const ok = secs <= SHORTS_MAX_SECONDS;
+  const mark = ok
+    ? '<span style="color:var(--ok,#98c379);" title="Under 3:00">✅</span>'
+    : '<span style="color:#e06c75;" title="Over 3:00 — upload is blocked">⚠️ over 3:00</span>';
+  return `<div style="font-size:11px;color:${ok ? 'var(--dim)' : '#e06c75'};">⏱ ${label} ${mark}</div>`;
 }
 
 function fmtDurationChip(secs) {
@@ -1088,6 +1106,8 @@ function updateReviewBox(job, source) {
     sourceLink.textContent = fileName;
     sourceLink.href = '#';
     sourceLink.onclick = (e) => { e.preventDefault(); previewFile(source); };
+    const sourceDur = fmtMinSec(job.source_duration_seconds);
+    document.getElementById('reviewSourceDuration').textContent = sourceDur ? `· ${sourceDur}` : '';
     sourceSection.style.display = '';
   } else {
     sourceSection.style.display = 'none';
@@ -1101,6 +1121,8 @@ function updateReviewBox(job, source) {
     finalVideoLink.textContent = fileName;
     finalVideoLink.href = '#';
     finalVideoLink.onclick = (e) => { e.preventDefault(); previewFile(job.final_video); };
+    const finalDur = fmtMinSec(job.final_duration_seconds);
+    document.getElementById('reviewFinalDuration').textContent = finalDur ? `· ${finalDur}` : '';
     finalVideoSection.style.display = '';
   } else {
     finalVideoSection.style.display = 'none';
@@ -1470,10 +1492,14 @@ async function refreshPool() {
     const isDone = st === 'finished' || st === 'error' || st === 'stopped';
     // Processed (renamed/concatenated) video duration — known after step 3, before upload.
     // Never fall back to the source-file length: that is a different clip.
-    const uploadDur = (item.job && item.job.upload_duration_seconds != null)
+    const rawUploadDur = (item.job && item.job.upload_duration_seconds != null)
       ? item.job.upload_duration_seconds
       : (item.upload_duration_seconds != null ? item.upload_duration_seconds : null);
-    const mainDur = uploadDur != null
+    // 0 is a failed probe, not a measured length.
+    const uploadDur = rawUploadDur > 0 ? rawUploadDur : null;
+    // Finished rows show the length once, under Edit in Studio. The name-line
+    // chip is only for a run that has not finished yet.
+    const mainDur = (!isDone && uploadDur != null)
       ? ' ' + fmtDurationChip(uploadDur)
       : '';
     // Processing options the item was queued with — only the non-defaults are
@@ -1543,16 +1569,15 @@ async function refreshPool() {
           ? `Published with profile: ${usedProfile}`
           : 'Published profile unknown';
         html += `<div><a href="${item.studio_url}" target="_blank" title="${profileTip.replace(/"/g, '&quot;')}" style="color:var(--link);font-size:12px;">✏️ Edit in Studio</a></div>`;
+        if (uploadDur != null) html += poolDurationBadge(uploadDur);
       }
       if ((item.status === 'error' || item.status === 'stopped') && item.error_message) {
         html += `<div style="font-size:11px;color:var(--err,#e06c75);margin-top:2px;white-space:pre-wrap;word-break:break-word;">⚠ ${item.error_message}</div>`;
       }
 
-      // End of the row is the clip length, never how long the pipeline took.
-      if (uploadDur != null) {
-        const over = uploadDur > SHORTS_MAX_SECONDS;
-        html += `<div style="font-size:11px;color:${over ? '#e06c75' : 'var(--dim)'};">⏱ video ${fmtDuration(uploadDur)}${over ? ' ⚠️ over 3:00' : ''}</div>`;
-      }
+      // No Studio link (upload blocked or skipped): still show the clip length
+      // and whether it is under the 3:00 Shorts limit.
+      if (!item.studio_url && uploadDur != null) html += poolDurationBadge(uploadDur);
     }
 
     // Pool action buttons: built via DOM + addEventListener so sources with
@@ -1856,6 +1881,8 @@ async function poolShowInfo(source) {
     video_url: data.video_url,
     studio_url: data.studio_url,
     final_video: data.final_video,
+    source_duration_seconds: data.source_duration_seconds,
+    final_duration_seconds: data.final_duration_seconds,
   };
   updateReviewBox(fakeJob, data.source);
 }
