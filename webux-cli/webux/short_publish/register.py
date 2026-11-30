@@ -333,9 +333,12 @@ async def list_videos(
         [
             f for f in d.iterdir()
             if f.suffix.lower() in exts
+            # _nosilence/_cut/_subtitled intermediates are always hidden.
             and not _is_intermediate(f)
-            and not is_no_signature_source(f)
-            and str(f.resolve()) not in pipeline_outputs
+            # Under "Show all", every original is listed — including the renamed
+            # final and no_signature_* clips. The default view keeps hiding them.
+            and (show_all or not is_no_signature_source(f))
+            and (show_all or str(f.resolve()) not in pipeline_outputs)
         ],
         key=lambda f: f.stat().st_mtime,
         reverse=True,
@@ -346,6 +349,8 @@ async def list_videos(
     for f in files:
         meta_path = f.with_name(f.stem + "-meta.json")
         resumable = False
+        # Rendered file (renamed final, no_signature_* clip, …) vs original source.
+        rendered = _is_intermediate(f) or is_no_signature_source(f) or str(f.resolve()) in pipeline_outputs
         if meta_path.exists():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -360,13 +365,14 @@ async def list_videos(
                 resumable = bool(available)
             except Exception:
                 pass
-        visible.append((f, resumable))
+        visible.append((f, resumable, rendered))
 
     return {
         "videos": [
             {"name": f.name, "path": str(f), "mtime": f.stat().st_mtime, "resumable": resumable,
+             "rendered": rendered,
              "duration": await _get_video_duration_cli(str(f))}
-            for f, resumable in visible
+            for f, resumable, rendered in visible
         ]
     }
 

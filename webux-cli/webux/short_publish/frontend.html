@@ -774,7 +774,7 @@ async function loadVideos() {
     const opt = document.createElement('option');
     const durLabel = fmtDuration(v.duration);
     opt.value = v.path;
-    opt.textContent = (v.resumable ? '↩ ' : '') + v.name + (durLabel ? ` · ⏱ ${durLabel}` : '');
+    opt.textContent = (v.resumable ? '↩ ' : '') + v.name + (v.rendered ? ' 📄' : '') + (durLabel ? ` · ⏱ ${durLabel}` : '');
     sel.appendChild(opt);
   }
   sel.onchange = onFileSelected;
