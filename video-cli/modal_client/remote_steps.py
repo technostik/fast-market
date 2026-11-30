@@ -882,7 +882,9 @@ def _burn_subtitles(
             "cannot apply a subtitle position"
         )
 
-    positioned = ass_path + ".positioned.ass"
+    import re
+    safe_stem = re.sub(r'[^a-zA-Z0-9._-]', '_', ass_path)
+    positioned = safe_stem + ".positioned.ass"
     with open(positioned, "w", encoding="utf-8") as handle:
         handle.write("\n".join(rewritten))
 

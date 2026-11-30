@@ -90,6 +90,7 @@ def burn_ass_subtitles(
         positioned.write(_apply_position(Path(ass_path).read_text(encoding="utf-8"), position))
         positioned.close()
         abs_ass = positioned.name.replace("\\", "/").replace(":", "\\:")
+        abs_ass = abs_ass.replace("!", "\\!")
         force_style = _force_style(subtitle_size)
         cmd = [
             "ffmpeg", "-y", "-i", video_path,
