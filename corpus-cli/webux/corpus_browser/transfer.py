@@ -85,8 +85,42 @@ def _parse_json(text: str) -> Any:
 
 
 def _cli_tail(proc: subprocess.CompletedProcess) -> str:
+    """Best human message from a failed CLI subprocess.
+
+    YouTube/Google errors are often multi-line JSON; the last line is then a
+    bare ``}`` which tells the user nothing. Prefer an embedded ``message`` /
+    ``errorMessage`` / ``reason`` field, else the last non-brace line.
+    """
     text = (proc.stderr or proc.stdout or "").strip()
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not text:
+        return f"exit code {proc.returncode}"
+
+    # Try the whole payload (and any single JSON object inside it) for a message.
+    for candidate in (text, text[text.find("{") :] if "{" in text else ""):
+        if not candidate:
+            continue
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            for key in ("message", "errorMessage", "error_message", "reason", "detail"):
+                value = data.get(key)
+                if value:
+                    return str(value).strip()
+            err = data.get("error")
+            if isinstance(err, dict):
+                for key in ("message", "reason", "status"):
+                    if err.get(key):
+                        return str(err[key]).strip()
+            elif err:
+                return str(err).strip()
+
+    # Fall back to the last meaningful line, skipping bare braces/brackets.
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    meaningful = [ln for ln in lines if ln not in ("}", "]", "{", "[")]
+    if meaningful:
+        return meaningful[-1]
     return lines[-1] if lines else f"exit code {proc.returncode}"
 
 
@@ -96,8 +130,10 @@ def _raise_cli_failure(
     if isinstance(data, dict) and data.get("error_type") == "quota_exceeded":
         raise QuotaExceeded(data.get("message") or "YouTube API quota exceeded.")
     text = f"{proc.stderr or ''} {proc.stdout or ''}".lower()
+    # Only treat as quota when the API actually says so — the generic 403
+    # "Possible causes" text also mentions quota, so match the real reason only.
     if "uploadlimitexceeded" in text or "quotaexceeded" in text:
-        raise QuotaExceeded(_cli_tail(proc))
+        raise QuotaExceeded(_cli_tail(proc) or "YouTube API quota exceeded.")
     raise TransferError(f"YouTube {action} failed: {_cli_tail(proc)}")
 
 
@@ -671,6 +707,7 @@ def transfer_items(
         thumbnail: Path | None = None
         source_deleted = False
         warning: str | None = None
+        step = "download"
         try:
             result.update(index, state="downloading", detail="0%")
 
@@ -689,6 +726,7 @@ def transfer_items(
                 download_thumbnail(video_id, workdir) if copy_thumbnail else None
             )
             result.update(index, state="uploading", detail=f"to {dest_profile}")
+            step = "upload"
 
             metadata = item.get("metadata") or {}
             tags = metadata.get("tags") or []
@@ -708,6 +746,7 @@ def transfer_items(
             result.update(index, new_video_id=new_id, new_url=new_url)
 
             result.update(index, state="verifying", detail=f"{new_id} on {dest_profile}")
+            step = "verify"
 
             def _verify_progress(attempt: int, status: str | None, elapsed: float) -> None:
                 label = status or "uploaded"
@@ -736,6 +775,7 @@ def transfer_items(
 
             if mode in ("video+corpus", "full"):
                 result.update(index, state="copying", detail="corpus entry")
+                step = "corpus copy"
                 new_handle = copy_corpus_entry(
                     source_store,
                     dest_store,
@@ -751,6 +791,7 @@ def transfer_items(
 
             if mode == "full" and not still_processing:
                 result.update(index, state="deleting", detail="source")
+                step = "source delete"
                 delete_videos(source_profile, [video_id])
                 source_deleted = True
                 if not source_store.delete_document(TRANSFER_SOURCE, video_id):
@@ -760,8 +801,12 @@ def transfer_items(
             for path in (downloaded, thumbnail):
                 if path is not None and path.exists():
                     path.unlink()
-        except QuotaExceeded:
-            raise
+        except QuotaExceeded as exc:
+            # Abort the batch, but say which video/step hit the limit.
+            raise QuotaExceeded(
+                f"Item {index + 1}/{len(items)} ({video_id}) at step "
+                f"'{step}': {exc}"
+            ) from exc
         except Exception as exc:
             # Roll back the fresh destination video so no half-copy survives —
             # unless the source is already gone, in which case the destination
@@ -772,7 +817,11 @@ def transfer_items(
                     delete_videos(dest_profile, [new_id])
                 except Exception as rollback_exc:
                     warning = f"rollback failed for {new_id}: {rollback_exc}"
-            result.finish(index, error=str(exc), warning=warning)
+            result.finish(
+                index,
+                error=f"step '{step}': {exc}",
+                warning=warning,
+            )
     return result.to_dict()
 
 

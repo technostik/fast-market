@@ -435,7 +435,7 @@ def test_quota_error_aborts_the_batch(monkeypatch, tmp_path):
         lambda *a, **k: (_ for _ in ()).throw(transfer.QuotaExceeded("daily limit")),
     )
 
-    with pytest.raises(transfer.QuotaExceeded):
+    with pytest.raises(transfer.QuotaExceeded, match="step 'upload'"):
         transfer.transfer_items(
             [_item(source)],
             source_profile="source",
@@ -447,6 +447,31 @@ def test_quota_error_aborts_the_batch(monkeypatch, tmp_path):
             mode="video",
             privacy="unlisted",
         )
+
+
+def test_cli_tail_extracts_message_from_multiline_json():
+    """A multi-line Google error body must yield its message, not a bare '}'."""
+    import subprocess
+
+    body = (
+        '{\n  "error": {\n    "code": 403,\n'
+        '    "message": "The request cannot be completed because you have '
+        'exceeded your quota.",\n    "status": "RESOURCE_EXHAUSTED"\n  }\n}'
+    )
+    proc = subprocess.CompletedProcess(args=["youtube"], returncode=1, stdout=body)
+    tail = transfer._cli_tail(proc)
+    assert "exceeded your quota" in tail
+    assert tail.strip() != "}"
+
+
+def test_cli_tail_skips_bare_brace_when_no_json():
+    """Plain multi-line text ending in '}' returns the last real line."""
+    import subprocess
+
+    proc = subprocess.CompletedProcess(
+        args=["youtube"], returncode=1, stdout="line one\nsecond line\n}"
+    )
+    assert transfer._cli_tail(proc) == "second line"
 
 
 def test_preflight_rejects_same_profile_and_unknown_mode(monkeypatch):
