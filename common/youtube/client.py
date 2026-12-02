@@ -24,6 +24,19 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+class QuotaExceededError(click.ClickException):
+    """YouTube API quota exhausted.
+
+    A dedicated type (still a ``ClickException``) so callers and subprocess
+    wrappers can tell a fatal quota stop apart from a per-item failure without
+    matching English text.
+    """
+
+    def __init__(self, message: str, quota_reset_at: str | None = None):
+        super().__init__(message)
+        self.quota_reset_at = quota_reset_at
+
+
 def _is_insufficient_permissions_error(e: HttpError) -> bool:
     """Check if an HttpError is an insufficientPermissions error."""
     if e.resp.status != 403:
@@ -124,7 +137,7 @@ class YouTubeClient:
     def _handle_quota_error(self, e: HttpError, operation: str) -> None:
         """Handle quota exceeded errors with a user-friendly message."""
         if _is_quota_exceeded_error(e):
-            raise click.ClickException(_format_quota_error(e))
+            raise QuotaExceededError(_format_quota_error(e))
         logger.error("api_error", operation=operation, error=str(e))
 
     def get_quota_usage(self) -> dict[str, Any]:
@@ -709,6 +722,75 @@ class YouTubeClient:
             logger.error(
                 "unexpected_error", operation="get_videos_by_ids", error=str(e)
             )
+            raise
+
+    def get_video_status(self, video_id: str) -> Optional[dict[str, Any]]:
+        """Return ownership and processing status for a video (1 quota unit).
+
+        Uses ``part=snippet,status`` so callers can check that a video belongs
+        to the expected channel before deleting it, and that a fresh upload has
+        finished processing (``upload_status == "processed"``).
+        """
+        video_id = (video_id or "").strip()
+        if not video_id:
+            raise ValueError("video_id cannot be empty.")
+
+        try:
+            request = self.youtube.videos().list(
+                part="snippet,status", id=video_id
+            )
+            response = request.execute()
+            self._track_quota(1)
+        except HttpError as e:
+            self._handle_quota_error(e, "get_video_status")
+            raise
+        except Exception as e:
+            logger.error(
+                "unexpected_error", operation="get_video_status", error=str(e)
+            )
+            raise
+
+        items = response.get("items") or []
+        if not items:
+            return None
+
+        item = items[0]
+        snippet = item.get("snippet") or {}
+        status = item.get("status") or {}
+        return {
+            "video_id": video_id,
+            "title": snippet.get("title", ""),
+            "channel_id": snippet.get("channelId", ""),
+            "channel_title": snippet.get("channelTitle", ""),
+            "published_at": snippet.get("publishedAt", ""),
+            "privacy_status": status.get("privacyStatus", ""),
+            "upload_status": status.get("uploadStatus", ""),
+            "rejection_reason": status.get("rejectionReason", ""),
+            "failure_reason": status.get("failureReason", ""),
+            "embeddable": status.get("embeddable"),
+        }
+
+    def delete_video(self, video_id: str) -> None:
+        """Permanently delete a video owned by the authenticated channel.
+
+        Costs 50 quota units and is irreversible. Callers must check ownership
+        first with :meth:`get_video_status` — the API only rejects foreign IDs
+        with a generic 403.
+        """
+        video_id = (video_id or "").strip()
+        if not video_id:
+            raise ValueError("video_id cannot be empty.")
+
+        try:
+            self._with_scope_retry(
+                lambda: self.youtube.videos().delete(id=video_id).execute()
+            )
+            self._track_quota(50)
+        except HttpError as e:
+            self._handle_quota_error(e, "delete_video")
+            raise
+        except Exception as e:
+            logger.error("unexpected_error", operation="delete_video", error=str(e))
             raise
 
     def get_video_infos(self, video_id: str) -> Optional[Video]:

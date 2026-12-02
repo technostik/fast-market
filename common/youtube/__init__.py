@@ -8,7 +8,7 @@ from common.youtube.auth import (
     get_client_secret_path,
     get_youtube_auth_dir,
 )
-from common.youtube.client import YouTubeClient
+from common.youtube.client import YouTubeClient, QuotaExceededError
 from common.youtube.models import (
     ChannelInfo,
     Comment,
@@ -34,6 +34,7 @@ __all__ = [
     "SCOPE_READONLY",
     "YouTubeOAuth",
     "YouTubeClient",
+    "QuotaExceededError",
     "ChannelInfo",
     "Comment",
     "CommentResult",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from pathlib import Path
@@ -13,6 +14,16 @@ from commands.base import CommandManifest
 # set. A profile stores a human-readable label (French or English), so accept
 # either a label or a raw ID and resolve it to the numeric ID here.
 DEFAULT_CATEGORY_ID = "22"  # People & Blogs
+
+
+def _video_id_from_watch_url(url: str) -> str:
+    """Extract the video id from the watch URL printed by ``upload_video``."""
+    text = url or ""
+    match = re.search(r"[?&]v=([A-Za-z0-9_-]+)", text)
+    if match:
+        return match.group(1)
+    match = re.search(r"youtu\.be/([A-Za-z0-9_-]+)", text)
+    return match.group(1) if match else ""
 
 _CATEGORY_ALIASES: dict[str, list[str]] = {
     "1": ["film & animation", "film et animation", "films et animations"],
@@ -70,6 +81,16 @@ def resolve_category_id(value: str | None) -> str:
     return resolved
 
 
+def _is_quota_upload_error(status: int, reason: str, body: str) -> bool:
+    """True when YouTube refuses because the daily upload/API limit is reached."""
+    text = f"{reason} {body}".lower()
+    return status == 403 and (
+        "uploadlimitexceeded" in text
+        or "quotaexceeded" in text
+        or "exceeded the number of videos" in text
+    )
+
+
 def _format_upload_error(status: int, reason: str, body: str) -> str:
     msg = f"YouTube API returned {status} {reason}"
     if body:
@@ -104,6 +125,7 @@ def upload_video(
 ) -> str:
     """Upload a video to YouTube. Returns the video URL."""
     from core.engine import build_youtube_client
+    from common.youtube.client import QuotaExceededError
     from googleapiclient.http import MediaFileUpload  # type: ignore[import]
     from googleapiclient.errors import ResumableUploadError, HttpError
 
@@ -128,9 +150,11 @@ def upload_video(
             media_body=media,
         )
     except HttpError as e:
-        raise click.ClickException(
-            _format_upload_error(e.resp.status, e.reason, e.content.decode(errors="replace"))
-        )
+        body_text = e.content.decode(errors="replace")
+        message = _format_upload_error(e.resp.status, e.reason, body_text)
+        if _is_quota_upload_error(e.resp.status, e.reason, body_text):
+            raise QuotaExceededError(message)
+        raise click.ClickException(message)
 
     response = None
     while response is None:
@@ -140,7 +164,10 @@ def upload_video(
             status_code = e.resp.status if hasattr(e, "resp") else 0
             reason = e.reason if hasattr(e, "reason") else "unknown"
             body = e.content.decode(errors="replace") if hasattr(e, "content") else ""
-            raise click.ClickException(_format_upload_error(status_code, reason, body))
+            message = _format_upload_error(status_code, reason, body)
+            if _is_quota_upload_error(status_code, reason, body):
+                raise QuotaExceededError(message)
+            raise click.ClickException(message)
         if status and progress_callback:
             progress_callback(int(status.progress() * 100))
 
@@ -186,6 +213,15 @@ def register(plugin_manifests: dict) -> CommandManifest:
             "technologie'). Defaults to People & Blogs (22)."
         ),
     )
+    @click.option(
+        "--format",
+        "-F",
+        "fmt",
+        type=click.Choice(["json", "text"]),
+        default="text",
+        show_default=True,
+        help="Output format (json returns the video id and URL).",
+    )
     def upload_cmd(
         video_file: str,
         title: str,
@@ -194,8 +230,11 @@ def register(plugin_manifests: dict) -> CommandManifest:
         privacy: str,
         thumbnail: str | None,
         category: str,
+        fmt: str,
     ):
         """Upload a video to YouTube."""
+        from common.youtube.client import QuotaExceededError
+
         tags_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
         category_id = resolve_category_id(category)
 
@@ -206,10 +245,33 @@ def register(plugin_manifests: dict) -> CommandManifest:
         def _progress(pct: int) -> None:
             click.echo(f"Upload {pct}%...", err=True)
 
-        url = upload_video(
-            video_file, title, description, tags_list, privacy, thumbnail,
-            _progress, category,
-        )
-        click.echo(url)
+        try:
+            url = upload_video(
+                video_file, title, description, tags_list, privacy, thumbnail,
+                _progress, category,
+            )
+        except QuotaExceededError as exc:
+            if fmt == "json":
+                click.echo(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "error_type": "quota_exceeded",
+                            "message": str(exc),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            raise
+        if fmt == "json":
+            video_id = _video_id_from_watch_url(url)
+            click.echo(
+                json.dumps(
+                    {"ok": True, "video_id": video_id, "url": url},
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            click.echo(url)
 
     return CommandManifest(name="upload", click_command=upload_cmd)

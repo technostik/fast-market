@@ -256,6 +256,39 @@ class SQLAlchemyStore:
                 fts_rows,
             )
 
+    def get_chunks(self, source_plugin: str, source_id: str) -> list[Chunk]:
+        """Return a document's chunks in order, embeddings included.
+
+        Used by the cross-profile transfer to reproduce a document exactly
+        instead of re-embedding its transcript.
+        """
+        with self._session() as session:
+            rows = (
+                session.execute(
+                    text(
+                        "SELECT source_plugin, source_id, chunk_index, content, "
+                        "content_hash, embedding_json, metadata_json FROM chunks "
+                        "WHERE source_plugin=:source_plugin AND source_id=:source_id "
+                        "ORDER BY chunk_index"
+                    ),
+                    {"source_plugin": source_plugin, "source_id": source_id},
+                )
+                .mappings()
+                .all()
+            )
+        return [
+            Chunk(
+                source_plugin=row["source_plugin"],
+                source_id=row["source_id"],
+                chunk_index=row["chunk_index"],
+                content=row["content"],
+                content_hash=row["content_hash"],
+                embedding=json.loads(row["embedding_json"] or "[]"),
+                metadata=json.loads(row["metadata_json"] or "{}"),
+            )
+            for row in rows
+        ]
+
     def get_document(self, source_plugin: str, source_id: str) -> dict | None:
         with self._session() as session:
             row = (

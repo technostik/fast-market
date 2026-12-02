@@ -86,6 +86,38 @@
              background:var(--accent); border:1px solid var(--info); border-radius:6px;
              padding:8px 10px; font-size:12px; line-height:1.45; white-space:pre-wrap;
              color:var(--text); box-shadow:0 4px 20px rgba(0,0,0,.5); pointer-events:none; }
+    button.danger { color:var(--error); }
+    button.danger:hover { border-color:var(--error); }
+    .modal { position:fixed; inset:0; background:rgba(0,0,0,.75); display:none;
+             align-items:center; justify-content:center; z-index:1300; }
+    .modal-box { background:var(--surface); border:1px solid var(--border); border-radius:10px;
+             width:min(660px, 92vw); max-height:86vh; display:flex; flex-direction:column;
+             box-shadow:0 20px 60px rgba(0,0,0,.55); }
+    .modal-head { display:flex; align-items:center; justify-content:space-between;
+             padding:14px 16px; border-bottom:1px solid var(--border); }
+    .modal-head h2 { margin:0; font-size:1.05em; }
+    .modal-body { padding:16px; overflow:auto; }
+    .modal-body p { margin:0 0 10px; }
+    .modal-body ul { margin:8px 0 10px 18px; padding:0; }
+    .modal-body li { margin:3px 0; font-size:12.5px; color:var(--text-dim); }
+    .modal-body label { display:block; margin:10px 0; font-size:13px; }
+    .modal-body select, .modal-body input[type="checkbox"] { margin-top:4px; }
+    .modal-foot { display:flex; gap:8px; justify-content:flex-end; padding:12px 16px;
+             border-top:1px solid var(--border); }
+    .modal-close { cursor:pointer; font-size:1.5em; line-height:1; color:var(--text-dim); }
+    .modal-close:hover { color:var(--text); }
+    .hint { color:var(--text-dim); font-size:12px; margin-top:4px; }
+    .job-list { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+    .job-item { display:flex; gap:8px; align-items:baseline; font-size:13px;
+             border-bottom:1px solid var(--border); padding:5px 0; }
+    .job-item .job-state { min-width:86px; font-size:11px; text-transform:uppercase;
+             letter-spacing:.4px; color:var(--text-dim); }
+    .job-item .job-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .job-item .job-error { color:var(--error); font-size:12px; }
+    .job-item .job-warn { color:var(--warn); font-size:12px; }
+    .st-run { color:var(--info) !important; }
+    .st-ok { color:var(--success) !important; }
+    .st-err { color:var(--error) !important; }
   </style>
 </head>
 <body>
@@ -160,6 +192,10 @@
     <input id="tagInput" placeholder="Add a tag…" style="width:130px;"/>
     <button id="tagBtn" title="Run the tag operation on the selection">Add tag</button>
     <span class="divider">|</span>
+    <button id="removeBtn" class="danger" title="Remove the selected rows from this profile's corpus (YouTube videos are kept)">Remove from corpus</button>
+    <button id="deleteBtn" class="danger" title="Delete the selected videos from this profile's YouTube channel, then remove them from the corpus">Delete from YouTube…</button>
+    <button id="transferBtn" title="Copy the selected videos (and optionally their corpus entries) to another profile's YouTube channel">Transfer…</button>
+    <span class="divider">|</span>
     <a id="selectAllLink" title="Apply the sync to every document matching the current filter">Select all N filtered</a>
     <a id="clearSel">clear</a>
   </div>
@@ -190,6 +226,17 @@
   </div>
 
   <div class="tooltip" id="tooltip" style="display:none;"></div>
+
+  <div class="modal" id="actionModal" style="display:none;">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="modalTitle"></h2>
+        <span class="modal-close" id="modalClose" title="Close">×</span>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
 </main>
 
 <script>
@@ -204,7 +251,7 @@ const state = {
   items: [], results: [], mode: 'browse', total: 0, offset: 0,
   missingField: '', missingOnly: false,
   order: 'published', orderDesc: true,
-  selected: new Set(), selectAllFiltered: false,
+  selected: new Set(), selectedInfo: new Map(), selectAllFiltered: false,
   currentPage: 0,
   jobs: new Map(),
   colPrefs: {fixedOff: [], fieldsOff: []},
@@ -516,8 +563,8 @@ function renderRows(docs) {
     const tr = document.createElement('tr');
     const meta = doc.metadata || {};
     const isPool = doc.pool_status != null;
-    if (isPool) tr.className = 'pool-row';
-    if (state.selected.has(doc.handle)) tr.className = 'selected';
+    if (isPool) tr.classList.add('pool-row');
+    if (state.selected.has(doc.handle)) tr.classList.add('selected');
     let html = '<td><input type="checkbox" data-handle="' + esc(doc.handle) + '"' +
       (state.selected.has(doc.handle) ? ' checked' : '') +
       (isPool ? ' title="Pool item — not indexed yet. Select it, then Sync to index."' : '') + '/></td>';
@@ -542,7 +589,14 @@ function renderRows(docs) {
   tbody.querySelectorAll('input[type=checkbox]').forEach(cb => {
     cb.onchange = e => {
       const h = e.target.dataset.handle;
-      if (e.target.checked) state.selected.add(h); else state.selected.delete(h);
+      if (e.target.checked) {
+        state.selected.add(h);
+        const row = docs.find(d => d.handle === h);
+        if (row) state.selectedInfo.set(h, row);
+      } else {
+        state.selected.delete(h);
+        state.selectedInfo.delete(h);
+      }
       e.target.closest('tr').classList.toggle('selected', e.target.checked);
       updateActionBar();
     };
@@ -790,7 +844,7 @@ function moveDescTooltip(e) {
 }
 function hideDescTooltip() { $('tooltip').style.display = 'none'; }
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeLightbox(); closePreview(); hideDescTooltip(); }
+  if (e.key === 'Escape') { closeLightbox(); closePreview(); hideDescTooltip(); closeActionModal(); }
 });
 
 // ── selection ────────────────────────────────────────────────────────────────
@@ -802,7 +856,13 @@ function visibleDocs() {
 
 function toggleSelectPage(checked) {
   visibleDocs().forEach(d => {
-    if (checked) state.selected.add(d.handle); else state.selected.delete(d.handle);
+    if (checked) {
+      state.selected.add(d.handle);
+      state.selectedInfo.set(d.handle, d);
+    } else {
+      state.selected.delete(d.handle);
+      state.selectedInfo.delete(d.handle);
+    }
   });
   renderRows(visibleDocs());
   updateActionBar();
@@ -816,6 +876,7 @@ function selectAllFiltered() {
 
 function clearSelection() {
   state.selected.clear();
+  state.selectedInfo.clear();
   state.selectAllFiltered = false;
   updateActionBar();
 }
@@ -1151,6 +1212,328 @@ async function pollSyncJob(jobId) {
     ' — check server logs and retry.', 'err');
 }
 
+// ── cross-profile actions: remove / delete on YouTube / transfer ────────────
+//
+// Destructive actions never use "select all filtered": the user selects rows
+// page by page so the confirmation lists exactly what will be destroyed. Pool
+// rows support remove/delete (not transfer, which needs an indexed document).
+let profilesCache = null;
+let actionJob = null; // {kind, jobId, timer}
+
+function pageRows() {
+  return state.mode === 'search' ? state.results : state.items;
+}
+
+function isPoolRow(row) {
+  return (row.handle || '').startsWith('pool:') || row.pool_status != null ||
+    row.is_pool === true;
+}
+
+function stateLabelClass(st) {
+  if (st === 'done') return 'st-ok';
+  if (st === 'error') return 'st-err';
+  return 'st-run';
+}
+
+const ITEM_STATE_LABEL = {
+  pending: 'queued', downloading: 'download', uploading: 'upload',
+  verifying: 'verify', copying: 'copy corpus', deleting: 'delete',
+  removing: 'remove', done: 'ok', error: 'failed',
+};
+
+async function resolveSelectedRows() {
+  const known = new Map(pageRows().map(d => [d.handle, d]));
+  const rows = [];
+  for (const handle of state.selected) {
+    const cached = state.selectedInfo.get(handle);
+    if (cached) { rows.push(cached); continue; }
+    if (known.has(handle)) { rows.push(known.get(handle)); continue; }
+    if (handle.startsWith('pool:')) {
+      rows.push({
+        handle,
+        is_pool: true,
+        source_plugin: inferSourceFromHandles([handle]),
+        title: handle,
+      });
+      continue;
+    }
+    try {
+      const r = await fetch(API + '/document/' + encodeURIComponent(handle));
+      if (r.ok) { rows.push(await r.json()); continue; }
+    } catch (e) { /* fall back to the handle */ }
+    rows.push({handle, source_plugin: '', title: handle});
+  }
+  return rows;
+}
+
+async function loadProfiles() {
+  const r = await fetch(API + '/profiles');
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
+  profilesCache = data;
+  return data;
+}
+
+function currentChannelId() {
+  const rows = (profilesCache && profilesCache.profiles) || [];
+  const hit = rows.find(p => p.current);
+  return hit ? hit.channel_id : '';
+}
+
+function openModal(title) {
+  $('modalTitle').textContent = title;
+  $('modalBody').innerHTML = '';
+  $('modalFoot').innerHTML = '';
+  $('modalClose').style.visibility = 'visible';
+  $('actionModal').style.display = 'flex';
+}
+
+function closeActionModal() {
+  if (actionJob) return; // a running job owns the modal
+  $('actionModal').style.display = 'none';
+}
+
+function modalButton(label, cls, handler) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  if (cls) b.className = cls;
+  b.onclick = handler;
+  return b;
+}
+
+function titleList(rows, max) {
+  const items = rows.slice(0, max).map(r => '<li>' + esc(r.title || r.handle) + '</li>');
+  if (rows.length > max) items.push('<li>… and ' + (rows.length - max) + ' more</li>');
+  return '<ul>' + items.join('') + '</ul>';
+}
+
+function requirePageSelection() {
+  if (state.selectAllFiltered) {
+    showBanner('Destructive actions work on the rows you select, page by page — "select all filtered" is disabled for them. Narrow the filters, then select the rows.', 'warn');
+    return false;
+  }
+  if (!state.selected.size) {
+    showBanner('Select at least one video first.', 'warn');
+    return false;
+  }
+  return true;
+}
+
+// ── remove from corpus / delete from YouTube ─────────────────────────────────
+async function openRemove(deleteYouTube) {
+  if (!requirePageSelection()) return;
+  const rows = await resolveSelectedRows();
+  try { await loadProfiles(); } catch (e) { /* channel label is optional */ }
+  const foreign = rows.filter(r => r.source_plugin !== 'youtube');
+  const pool = rows.filter(isPoolRow);
+  if (deleteYouTube && foreign.length) {
+    showBanner('Deleting from YouTube needs a YouTube-only selection — ' +
+      foreign.length + ' item(s) come from another source. Deselect them, ' +
+      'or use "Remove from corpus" for those first.', 'warn');
+    return;
+  }
+  const channel = currentChannelId();
+  openModal(deleteYouTube ? 'Delete videos from YouTube' : 'Remove from corpus');
+
+  let html = '<p><b>' + rows.length + '</b> selected item(s) will be removed from the corpus of profile <b>' +
+    esc(currentProfile() || 'current') + '</b>.</p>' + titleList(rows, 12);
+  if (foreign.length && !deleteYouTube) {
+    html += '<div class="banner warn">' + foreign.length + ' selected item(s) are not YouTube videos — they will only be removed from the corpus.</div>';
+  }
+  if (pool.length) {
+    html += '<div class="banner info">' + pool.length + ' pending pool row(s) are dropped from the scan pool; a later scan can re-add them.</div>';
+  }
+  if (deleteYouTube) {
+    html += '<div class="banner err">The YouTube videos will be <b>permanently deleted</b> from ' +
+      (channel ? 'channel <code>' + esc(channel) + '</code>' : "the current profile's channel") +
+      ' (50 quota units each). This cannot be undone.</div>' +
+      '<label><input type="checkbox" id="dangerConfirm"/> I understand these videos will be permanently deleted from YouTube.</label>';
+  }
+  $('modalBody').innerHTML = html;
+
+  const go = modalButton(deleteYouTube ? 'Delete permanently' : 'Remove from corpus', 'danger',
+    () => startRemove(deleteYouTube));
+  if (deleteYouTube) {
+    go.disabled = true;
+    $('dangerConfirm').onchange = e => { go.disabled = !e.target.checked; };
+  }
+  $('modalFoot').append(modalButton('Cancel', '', closeActionModal), go);
+}
+
+async function startRemove(deleteYouTube) {
+  const handles = [...state.selected];
+  const r = await fetch(API + '/remove', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({handles, delete_youtube: deleteYouTube}),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { showBanner('Remove start failed: ' + (data.detail || r.status), 'err'); return; }
+  beginActionJob('remove', data.job_id, deleteYouTube ? 'Deleting from YouTube…' : 'Removing from corpus…');
+}
+
+// ── transfer to another profile ──────────────────────────────────────────────
+async function openTransfer() {
+  if (!requirePageSelection()) return;
+  const rows = await resolveSelectedRows();
+  const unsupported = rows.filter(r => r.source_plugin !== 'youtube' || isPoolRow(r));
+  if (unsupported.length) {
+    showBanner('Transfers only apply to indexed YouTube documents. Sync the selected pool items first, and deselect other sources.', 'warn');
+    return;
+  }
+  let data;
+  try {
+    data = await loadProfiles();
+  } catch (e) {
+    showBanner('Could not list profiles: ' + e.message, 'err');
+    return;
+  }
+  const dests = (data.profiles || []).filter(p => p.youtube_ready && p.name !== data.current);
+  openModal('Transfer to another profile');
+
+  let html = '<p><b>' + rows.length + '</b> video(s) selected. YouTube has no cross-channel move — each video is downloaded and re-uploaded to the destination channel.</p>' +
+    titleList(rows, 10);
+  if (!dests.length) {
+    html += '<div class="banner warn">No other profile has a YouTube channel configured (channel_id in common/youtube/config.yaml).</div>';
+    $('modalBody').innerHTML = html;
+    $('modalFoot').append(modalButton('Close', '', closeActionModal));
+    return;
+  }
+  html += '<label>Destination profile<select id="trDest">' +
+    dests.map(p => '<option value="' + esc(p.name) + '" data-channel="' + esc(p.channel_id) + '">' +
+      esc(p.name) + '</option>').join('') +
+    '</select><div class="hint" id="trChannel"></div></label>' +
+    '<label>Operation<select id="trMode">' +
+      '<option value="video">Video only — upload to the destination channel</option>' +
+      '<option value="video+corpus" selected>Video + corpus — also copy the transcript entry</option>' +
+      '<option value="full">Full transfer — then delete the source video and corpus entry</option>' +
+    '</select></label>' +
+    '<label>Privacy on the destination<select id="trPrivacy">' +
+      '<option value="unlisted" selected>unlisted</option>' +
+      '<option value="private">private</option>' +
+      '<option value="public">public</option>' +
+    '</select></label>' +
+    '<label><input type="checkbox" id="trThumb" checked/> Copy the thumbnail</label>' +
+    '<div id="trWarn"></div>' +
+    '<label id="trConfirmWrap" style="display:none"><input type="checkbox" id="trConfirm"/> ' +
+      'I understand the source video and its corpus entry will be deleted after the destination is verified.</label>';
+  $('modalBody').innerHTML = html;
+
+  const go = modalButton('Start transfer', '', startTransfer);
+  $('modalFoot').append(modalButton('Cancel', '', closeActionModal), go);
+
+  const updateChannel = () => {
+    const opt = $('trDest').options[$('trDest').selectedIndex];
+    $('trChannel').textContent = opt ? 'channel ' + opt.dataset.channel : '';
+  };
+  $('trDest').onchange = updateChannel;
+  updateChannel();
+
+  const updateMode = () => {
+    const full = $('trMode').value === 'full';
+    $('trWarn').innerHTML = full
+      ? '<div class="banner err">After a successful upload, verification and corpus copy, the source video is permanently deleted from this profile\'s YouTube channel and from its corpus.</div>'
+      : '';
+    $('trConfirmWrap').style.display = full ? 'block' : 'none';
+    if (!full) $('trConfirm').checked = false;
+    go.disabled = full && !$('trConfirm').checked;
+  };
+  $('trMode').onchange = updateMode;
+  $('trConfirm').onchange = e => { go.disabled = !e.target.checked; };
+  updateMode();
+}
+
+async function startTransfer() {
+  const body = {
+    handles: [...state.selected],
+    to_profile: $('trDest').value,
+    mode: $('trMode').value,
+    privacy: $('trPrivacy').value,
+    thumbnail: $('trThumb').checked,
+  };
+  const r = await fetch(API + '/transfer', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { showBanner('Transfer start failed: ' + (data.detail || r.status), 'err'); return; }
+  beginActionJob('transfer', data.job_id, 'Transferring to ' + body.to_profile + '…');
+}
+
+// ── job progress ─────────────────────────────────────────────────────────────
+function beginActionJob(kind, jobId, label) {
+  actionJob = {kind, jobId, timer: null};
+  $('modalTitle').textContent = label;
+  $('modalBody').innerHTML = '<p id="jobSummary">Starting…</p><div class="job-list" id="jobList"></div>';
+  $('modalFoot').innerHTML = '';
+  $('modalClose').style.visibility = 'hidden';
+  actionJob.timer = setInterval(pollActionJob, 2000);
+  pollActionJob();
+}
+
+function renderActionProgress(job) {
+  const res = job.result || {total: 0, done: 0, failed: 0, items: []};
+  const summary = $('jobSummary');
+  if (summary) {
+    summary.textContent = res.done + '/' + res.total + ' done' +
+      (res.failed ? ' · ' + res.failed + ' failed' : '');
+  }
+  const list = $('jobList');
+  if (!list) return;
+  list.innerHTML = (res.items || []).map(it => {
+    const st = it.state || 'pending';
+    const detail = it.detail ? ' · ' + it.detail : '';
+    let extra = '';
+    if (it.error) extra = '<div class="job-error">' + esc(it.error) + '</div>';
+    else if (it.warning) extra = '<div class="job-warn">' + esc(it.warning) + '</div>';
+    else if (it.new_url) extra = '<div class="hint">' + esc(it.new_url) + '</div>';
+    return '<div class="job-item"><span class="job-state ' + stateLabelClass(st) + '">' +
+      esc(ITEM_STATE_LABEL[st] || st) + '</span>' +
+      '<span class="job-title" title="' + esc(it.title || it.handle) + '">' +
+      esc(it.title || it.handle) + esc(detail) + '</span></div>' + extra;
+  }).join('');
+}
+
+function finishActionJob(job, kind) {
+  const res = job.result || {};
+  const failed = res.failed || 0;
+  $('modalClose').style.visibility = 'visible';
+  if (job.status === 'done') {
+    showBanner((kind === 'transfer' ? 'Transfer' : 'Remove') + ' done — ' +
+      (res.done || 0) + ' ok' + (failed ? ' · ' + failed + ' failed' : ''),
+      failed ? 'err' : 'ok');
+  } else {
+    const err = job.error || {};
+    showBanner((kind === 'transfer' ? 'Transfer' : 'Remove') + ' stopped: ' +
+      (err.message || err.type || 'unknown error'), 'err');
+  }
+  clearSelection();
+  loadColumns();
+  if (state.mode === 'search') search(); else browse(state.offset);
+}
+
+async function pollActionJob() {
+  if (!actionJob) return;
+  const {kind, jobId} = actionJob;
+  let job;
+  try {
+    const r = await fetch(API + '/' + kind + '/status/' + jobId);
+    if (!r.ok) {
+      clearInterval(actionJob.timer);
+      actionJob = null;
+      showBanner('Job state lost (server restarted?). Check the corpus before retrying.', 'err');
+      return;
+    }
+    job = await r.json();
+  } catch (e) {
+    return; // transient network error: keep polling
+  }
+  renderActionProgress(job);
+  if (job.status === 'running') return;
+  clearInterval(actionJob.timer);
+  actionJob = null;
+  finishActionJob(job, kind);
+}
+
 // ── wiring ───────────────────────────────────────────────────────────────────
 $('searchBtn').onclick = search;
 $('q').onkeydown = e => { if (e.key === 'Enter') search(); };
@@ -1167,6 +1550,11 @@ $('missingFieldSelect').onchange = () => { state.missingField = $('missingFieldS
 $('missingOnly').onchange = () => { state.missingOnly = $('missingOnly').checked; browse(0); };
 $('syncBtn').onclick = () => startSync($('syncFieldSelect').value);
 $('tagBtn').onclick = () => startSync('tags');
+$('removeBtn').onclick = () => openRemove(false);
+$('deleteBtn').onclick = () => openRemove(true);
+$('transferBtn').onclick = openTransfer;
+$('modalClose').onclick = closeActionModal;
+$('actionModal').onclick = e => { if (e.target === $('actionModal')) closeActionModal(); };
 $('syncPoolBtn').onclick = startSyncPool;
 $('resyncBtn').onclick = startResync;
 $('actionEnrichBtn').onclick = startEnrich;

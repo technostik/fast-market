@@ -292,6 +292,61 @@ def get_sources(
     return {"sources": sorted(known)}
 
 
+@router.get("/profiles")
+def profiles(
+    profile: Optional[str] = Query(None, description="Profile/persona in use"),
+):
+    """Profiles that can receive a YouTube transfer, with their channel id.
+
+    The toolbar keeps the current profile client-side; a transfer needs to know
+    which other profiles have a YouTube channel configured. Only config is read
+    here — no network call, so the modal opens instantly. Authentication is
+    checked once when the job starts.
+    """
+    from common.core.config import load_youtube_config
+    from common.core.paths import get_profiles_config_base
+    from common.core.profile import resolve_profile
+
+    current = _validated_profile(profile) or resolve_profile()
+    base = get_profiles_config_base()
+    names = (
+        sorted(
+            path.name
+            for path in base.iterdir()
+            if path.is_dir() and not path.name.startswith(".")
+        )
+        if base.exists()
+        else []
+    )
+    rows = []
+    for name in names:
+        if name == "_shared":
+            continue
+        channel_id = ""
+        error = None
+        try:
+            with _profile_context(name):
+                channel_id = str(load_youtube_config().get("channel_id") or "")
+        except Exception as exc:  # malformed profile config must not break the list
+            error = str(exc)
+        rows.append(
+            {
+                "name": name,
+                "channel_id": channel_id,
+                "youtube_ready": bool(channel_id) and error is None,
+                "current": name == current,
+                "error": error,
+            }
+        )
+    return {
+        "profiles": rows,
+        "current": current,
+        "current_channel_id": next(
+            (row["channel_id"] for row in rows if row["current"]), ""
+        ),
+    }
+
+
 # ─── browse / search / document / stats ───────────────────────────────────────
 
 # Pool rows (scanned but not yet indexed) reuse the doc row shape; the row
@@ -1079,6 +1134,261 @@ def _run_sync_job(job_id: str) -> None:
             field=payload.get("field"),
         )
         _update_job(job_id, status="error", error=_map_error(exc), result=result)
+
+
+# ─── POST /remove + POST /transfer (cross-profile YouTube actions) ───────────
+
+
+class _RemoveRequest(BaseModel):
+    handles: list[str]
+    delete_youtube: bool = False
+    profile: Optional[str] = None
+
+
+class _TransferRequest(BaseModel):
+    handles: list[str]
+    to_profile: str
+    mode: str = "video+corpus"
+    privacy: str = "unlisted"
+    thumbnail: bool = True
+    profile: Optional[str] = None
+
+
+def _action_items(
+    store: Any,
+    handles: list[str],
+    *,
+    docs_only: bool = False,
+    youtube_only: bool = True,
+):
+    """Resolve + validate handles for a destructive action (400 on bad input).
+
+    Removing from the corpus alone is source-agnostic; deleting videos or
+    transferring them is YouTube-only.
+    """
+    from webux.corpus_browser import transfer
+
+    try:
+        items = transfer.resolve_selection(store, handles)
+        if youtube_only:
+            transfer.require_youtube(items, docs_only=docs_only)
+        elif not items:
+            raise transfer.TransferError("No items selected.")
+    except transfer.TransferError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return items
+
+
+@router.post("/remove")
+def start_remove(
+    req: _RemoveRequest,
+    background_tasks: BackgroundTasks,
+    profile: Optional[str] = Query(None, description="Profile/persona to act on"),
+):
+    """Delete selected documents/pool rows, optionally from YouTube as well.
+
+    ``delete_youtube=false`` only touches the corpus. ``delete_youtube=true``
+    permanently deletes the videos from the browsing profile's channel first,
+    then removes them from the corpus. Runs as a job because a batch of
+    deletions can outlive a request.
+    """
+    resolved = profile or req.profile
+    if not req.handles:
+        raise HTTPException(status_code=400, detail="No handles provided.")
+    backend = _backend_factory(resolved)
+    items = _action_items(
+        backend["store"], req.handles, youtube_only=bool(req.delete_youtube)
+    )
+    payload = {
+        "handles": req.handles,
+        "delete_youtube": bool(req.delete_youtube),
+        "profile": backend["profile"],
+        "count": len(items),
+    }
+    job_id = _new_job("remove", payload)
+    background_tasks.add_task(_run_remove_job, job_id)
+    return {
+        "job_id": job_id,
+        "status": "running",
+        "count": len(items),
+        "delete_youtube": payload["delete_youtube"],
+    }
+
+
+@router.get("/remove/status/{job_id}")
+def remove_status(job_id: str):
+    return _job_response(job_id)
+
+
+def _run_remove_job(job_id: str) -> None:
+    from webux.corpus_browser import transfer
+
+    payload = (_get_job(job_id) or {}).get("payload", {})
+    profile = payload.get("profile")
+    last: dict[str, Any] = {"result": None}
+
+    def _progress(result: dict) -> None:
+        last["result"] = result
+        _update_job(job_id, result=result)
+
+    try:
+        backend = _backend_factory(profile)
+        items = transfer.resolve_selection(
+            backend["store"], list(payload.get("handles") or [])
+        )
+        result = transfer.remove_items(
+            backend["store"],
+            items,
+            source_profile=backend["profile"],
+            delete_youtube=bool(payload.get("delete_youtube")),
+            on_update=_progress,
+        )
+        _update_job(job_id, status="done", result=result, finished_at=_now_iso())
+    except transfer.QuotaExceeded as exc:
+        _update_job(
+            job_id,
+            status="error",
+            error={"type": "quota_exceeded", "message": str(exc), "quota_reset_at": None},
+            result=last["result"],
+        )
+    except Exception as exc:
+        logger.exception("corpus_browser_remove_job_failed", job_id=job_id)
+        _update_job(job_id, status="error", error=_map_error(exc), result=last["result"])
+
+
+@router.post("/transfer")
+def start_transfer(
+    req: _TransferRequest,
+    background_tasks: BackgroundTasks,
+    profile: Optional[str] = Query(None, description="Source profile/persona"),
+):
+    """Copy selected videos (and optionally their corpus entry) to another
+    profile's YouTube channel.
+
+    Modes: ``video`` uploads only, ``video+corpus`` also reproduces the corpus
+    document in the destination DB, ``full`` additionally deletes the source
+    video and corpus document once the destination is verified. Every copy is
+    rolled back if upload/copy/verification fails.
+    """
+    from webux.corpus_browser import transfer
+
+    resolved = profile or req.profile
+    if not req.handles:
+        raise HTTPException(status_code=400, detail="No handles provided.")
+    if req.mode not in transfer.MODES:
+        raise HTTPException(status_code=400, detail=f"Unknown mode: {req.mode}")
+    if req.privacy not in transfer.PRIVACY_CHOICES:
+        raise HTTPException(status_code=400, detail=f"Unknown privacy: {req.privacy}")
+
+    dest_profile = _validated_profile(req.to_profile)
+    if not dest_profile:
+        raise HTTPException(status_code=400, detail="Destination profile is required.")
+    source_backend = _backend_factory(resolved)
+    if dest_profile == source_backend["profile"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Destination profile must differ from the source profile.",
+        )
+    items = _action_items(source_backend["store"], req.handles, docs_only=True)
+    try:
+        dest_channel = transfer.destination_channel(dest_profile)
+        # Two personas may share one YouTube channel (e.g. a spin-off profile).
+        # Copying to the same channel would only duplicate the video there.
+        source_channel = transfer.destination_channel(source_backend["profile"])
+    except transfer.TransferError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if dest_channel == source_channel:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Profile '{dest_profile}' publishes to the same YouTube channel "
+                f"({dest_channel}) as '{source_backend['profile']}'."
+            ),
+        )
+
+    payload = {
+        "handles": req.handles,
+        "to_profile": dest_profile,
+        "mode": req.mode,
+        "privacy": req.privacy,
+        "thumbnail": bool(req.thumbnail),
+        "profile": source_backend["profile"],
+        "count": len(items),
+        "dest_channel_id": dest_channel,
+        "source_channel_id": source_channel,
+    }
+    job_id = _new_job("transfer", payload)
+    background_tasks.add_task(_run_transfer_job, job_id)
+    return {
+        "job_id": job_id,
+        "status": "running",
+        "count": len(items),
+        "mode": req.mode,
+        "destination_channel": dest_channel,
+    }
+
+
+@router.get("/transfer/status/{job_id}")
+def transfer_status(job_id: str):
+    return _job_response(job_id)
+
+
+def _run_transfer_job(job_id: str) -> None:
+    from webux.corpus_browser import transfer
+
+    payload = (_get_job(job_id) or {}).get("payload", {})
+    source_profile = payload.get("profile")
+    dest_profile = payload.get("to_profile")
+    mode = payload.get("mode", "video+corpus")
+    last: dict[str, Any] = {"result": None}
+
+    def _progress(result: dict) -> None:
+        last["result"] = result
+        _update_job(job_id, result=result)
+
+    try:
+        source_backend = _backend_factory(source_profile)
+        items = transfer.resolve_selection(
+            source_backend["store"], list(payload.get("handles") or [])
+        )
+        dest_channel_id = transfer.preflight(
+            items,
+            source_profile=source_backend["profile"],
+            dest_profile=dest_profile,
+            mode=mode,
+        )
+        dest_backend = _backend_factory(dest_profile)
+        result = transfer.transfer_items(
+            items,
+            source_profile=source_backend["profile"],
+            source_config=source_backend["config"],
+            source_store=source_backend["store"],
+            dest_profile=dest_profile,
+            dest_store=dest_backend["store"],
+            dest_channel_id=dest_channel_id,
+            mode=mode,
+            privacy=payload.get("privacy", "unlisted"),
+            copy_thumbnail=bool(payload.get("thumbnail", True)),
+            on_update=_progress,
+        )
+        _update_job(job_id, status="done", result=result, finished_at=_now_iso())
+    except transfer.QuotaExceeded as exc:
+        _update_job(
+            job_id,
+            status="error",
+            error={"type": "quota_exceeded", "message": str(exc), "quota_reset_at": None},
+            result=last["result"],
+        )
+    except transfer.TransferError as exc:
+        _update_job(
+            job_id,
+            status="error",
+            error={"type": "preflight", "message": str(exc)},
+            result=last["result"],
+        )
+    except Exception as exc:
+        logger.exception("corpus_browser_transfer_job_failed", job_id=job_id)
+        _update_job(job_id, status="error", error=_map_error(exc), result=last["result"])
 
 
 _HTML = (Path(__file__).parent / "frontend.html").read_text(encoding="utf-8")
