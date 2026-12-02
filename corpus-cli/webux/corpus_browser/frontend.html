@@ -23,6 +23,7 @@
     button:hover { border-color:var(--accent); }
     button:disabled { opacity:.5; cursor:not-allowed; }
     .filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; align-items:center; }
+    .total-count { font-size:13px; font-weight:600; opacity:0.75; white-space:nowrap; }
     .banner { border-radius:8px; padding:10px 14px; margin-bottom:10px; font-size:13px;
               border:1px solid var(--border); }
     .banner.warn { background:#3b2f0a; border-color:var(--warn); color:var(--warn); }
@@ -172,6 +173,7 @@
       <option value="title">Title</option>
     </select>
     <label><input type="checkbox" id="orderDesc" checked/> desc</label>
+    <span id="totalCount" class="total-count" title="Videos matching the current search and filters"></span>
     <button id="applyBtn">Apply</button>
     <button id="columnsBtn" title="Choose which columns to display">Columns</button>
   </div>
@@ -656,6 +658,15 @@ function currentParams() {
   return p;
 }
 
+// Re-apply the current filters in the active view: a search keeps its query
+// (the backend /search already applies every filter via currentParams), browse
+// re-queries all rows. Routing filters through browse() silently dropped the
+// search and showed all videos instead of the filtered search results.
+function refilter() {
+  if (state.mode === 'search' && $('q').value.trim()) search();
+  else browse(0);
+}
+
 function renderCurrentRows() {
   if (state.mode === 'search') renderSearchPage();
   else renderRows(state.items);
@@ -709,6 +720,10 @@ function renderSearchPage() {
   const rows = state.results.slice(from, from + PAGE_SIZE).map(r => ({
     handle: r.handle, title: r.title, updated_at: '', duration_seconds: r.duration,
     raw_text: r.excerpt || '', metadata: {},
+    // Preserve the fields the action bar needs to classify a row (transfer,
+    // sync, remove). Dropping source_plugin made a synced doc look "foreign"
+    // to Transfer and "not pool" to Sync at the same time.
+    source_plugin: r.source_plugin, pool_status: r.pool_status ?? null,
   }));
   renderRows(rows);
   renderPagination();
@@ -716,6 +731,8 @@ function renderSearchPage() {
 
 function renderPagination() {
   const total = state.total;
+  const tc = $('totalCount');
+  if (tc) tc.textContent = total + (total === 1 ? ' video' : ' videos');
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (total <= PAGE_SIZE) { $('pag').innerHTML = ''; return; }
   const current = state.mode === 'search' ? state.currentPage : Math.floor(state.offset / PAGE_SIZE);
@@ -1540,14 +1557,14 @@ $('q').onkeydown = e => { if (e.key === 'Enter') search(); };
 $('scope').onchange = () => { if (state.mode === 'search' && $('q').value.trim()) search(); };
 $('mode').onchange = () => { if (state.mode === 'search' && $('q').value.trim()) search(); };
 $('browseBtn').onclick = () => browse(0);
-$('applyBtn').onclick = () => { savePrefs(); loadFields(); loadColumns(); browse(0); };
-$('sourceFilter').onchange = () => { savePrefs(); loadFields(); loadColumns(); browse(0); };
-$('excludeShorts').onchange = () => { savePrefs(); browse(0); };
+$('applyBtn').onclick = () => { savePrefs(); loadFields(); loadColumns(); refilter(); };
+$('sourceFilter').onchange = () => { savePrefs(); loadFields(); loadColumns(); refilter(); };
+$('excludeShorts').onchange = () => { savePrefs(); refilter(); };
 $('orderBy').onchange = () => { state.order = $('orderBy').value; browse(0); };
 $('orderDesc').onchange = () => { state.orderDesc = $('orderDesc').checked; browse(0); };
-  $('viewFilter').onchange = () => { browse(0); };
-$('missingFieldSelect').onchange = () => { state.missingField = $('missingFieldSelect').value; browse(0); };
-$('missingOnly').onchange = () => { state.missingOnly = $('missingOnly').checked; browse(0); };
+  $('viewFilter').onchange = () => { refilter(); };
+$('missingFieldSelect').onchange = () => { state.missingField = $('missingFieldSelect').value; refilter(); };
+$('missingOnly').onchange = () => { state.missingOnly = $('missingOnly').checked; refilter(); };
 $('syncBtn').onclick = () => startSync($('syncFieldSelect').value);
 $('tagBtn').onclick = () => startSync('tags');
 $('removeBtn').onclick = () => openRemove(false);

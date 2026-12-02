@@ -37,6 +37,14 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _fold(text: str) -> str:
+    """Lowercase and strip accents so "economie" matches "Économie"."""
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
+
+
 def _new_job(kind: str, payload: dict[str, Any]) -> str:
     job_id = str(uuid.uuid4())
     with _JOBS_LOCK:
@@ -585,8 +593,17 @@ def search(
     max_duration: Optional[int] = Query(None, ge=0),
     video_type: Optional[str] = Query(None, pattern="^(short|long)$"),
     profile: Optional[str] = Query(None, description="Profile/persona to read"),
+    state: Optional[str] = Query(
+        None,
+        pattern="^(all|synced|not-synced|pending|failed|excluded)$",
+        description="Which pool state to search: all (default, indexed docs + "
+        "not-synced pool), synced (indexed docs only), not-synced / pending / "
+        "failed / excluded (the not-yet-indexed queue only). Pool items have no "
+        "indexed transcript, so they match the query by title only.",
+    ),
 ):
     from core.embedder import Embedder
+    from core.pool_rows import select_pool_rows
     from storage.sqlalchemy_store import SearchFilters, search_documents
 
     store = _backend_factory(profile)["store"]
@@ -606,9 +623,26 @@ def search(
     # Title matching is lexical (titles are not embedded and not in the chunk
     # FTS index), so "title" scope ignores the mode.
     embedder = Embedder() if mode == "semantic" and scope != "title" else None
-    results = search_documents(
-        store, embedder, q, mode, scope, limit, filters
-    )
+
+    # Indexed documents only for the "all"/"synced"/None views; the not-synced
+    # states show the scan queue only, consistent with /browse and `corpus list`.
+    results = []
+    if state in (None, "all", "synced"):
+        results = search_documents(
+            store, embedder, q, mode, scope, limit, filters
+        )
+
+    # Pool (scanned, not-indexed) items match by title only — they have no
+    # indexed transcript. "all" merges them after the document hits. Matching
+    # is accent-insensitive so "economie" finds "Économie" (French titles).
+    if state not in ("synced",) and scope in ("all", "title"):
+        needle = _fold(q.strip())
+        pool_hits = [
+            row for row in select_pool_rows(store, source, state or "all", filters)
+            if needle in _fold(row.get("title") or "")
+        ]
+    else:
+        pool_hits = []
 
     return {
         "query": q,
@@ -624,8 +658,22 @@ def search(
                 "score": r.score,
                 "profile": r.profile,
                 "duration": r.duration_seconds,
+                "pool_status": None,
             }
             for r in results
+        ] + [
+            {
+                "handle": row["handle"],
+                "source_plugin": row["source_plugin"],
+                "source_id": row.get("source_id"),
+                "title": row.get("title"),
+                "excerpt": "",
+                "score": 0,
+                "profile": row.get("profile"),
+                "duration": row.get("duration_seconds"),
+                "pool_status": row.get("pool_status"),
+            }
+            for row in pool_hits
         ],
     }
 
