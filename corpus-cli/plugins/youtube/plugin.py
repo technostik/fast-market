@@ -50,7 +50,12 @@ class YouTubePlugin(SourcePlugin):
         try:
             yt_cfg = config["youtube"]
             self.channel_id = str(yt_cfg["channel_id"])
-            self.cookies: str | None = yt_cfg.get("cookies")
+            from common.youtube.auth import resolve_cookies_path
+
+            _cookies_path = resolve_cookies_path(yt_cfg.get("cookies"))
+            self.cookies: str | None = (
+                str(_cookies_path) if _cookies_path.exists() else None
+            )
             self.whisper_model: str = str(
                 (config.get("whisper") or {}).get("model", "base")
             )

@@ -38,6 +38,7 @@ def register(plugin_manifests: dict) -> CommandManifest:
             click.echo("  wizard         Interactive setup wizard")
             click.echo("  reset          Reset config to defaults (backs up existing)")
             click.echo("  refresh-auth   Re-authenticate with full API access")
+            click.echo("  cookies        Load YouTube session cookies (lifts download 403)")
             click.echo("  channel-list   Manage channel list file")
             click.echo("")
             click.echo("First time setup:")
@@ -318,6 +319,179 @@ def register(plugin_manifests: dict) -> CommandManifest:
         click.echo("")
         click.echo("Authentication refreshed successfully.")
         click.echo("You now have full API access (youtube.force-ssl scope).")
+
+    @setup_group.group("cookies", invoke_without_command=True)
+    @click.pass_context
+    @click.option(
+        "--from-browser",
+        "-b",
+        "browser",
+        default="brave",
+        show_default=True,
+        help="Browser to read the YouTube session cookies from.",
+    )
+    @click.option(
+        "--manual",
+        "-m",
+        is_flag=True,
+        help="Skip browser extraction; open the cookies file in your editor.",
+    )
+    def cookies_group(ctx, browser, manual):
+        """Manage the yt-dlp cookies file (lifts YouTube's anonymous-download 403).
+
+        With no subcommand, extracts cookies from your logged-in browser
+        (default: Brave) straight into the conventional cookies.txt — no export
+        plugin, no copy/paste. If extraction fails (browser locked, profile not
+        found), falls back to opening the file in your editor with instructions.
+
+        Subcommands:
+          show      Show the cookies file path and status
+          locate    Show the cookies file path only
+        """
+        if ctx.invoked_subcommand is not None:
+            return
+
+        from common.youtube.auth import get_cookies_path
+
+        dest = get_cookies_path()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        if not manual:
+            if _extract_cookies_from_browser(browser, dest):
+                click.echo(f"Saved YouTube cookies from {browser} to {dest}")
+                click.echo("Transfers and enrichment will now download with your session.")
+                return
+            click.echo(
+                f"Could not read cookies from {browser} automatically. "
+                f"If {browser} is running, fully quit it and retry "
+                f"(browsers lock their cookie DB while open)."
+            )
+            click.echo("Falling back to manual paste.")
+
+        # Manual fallback: seed the file, show instructions, open editor.
+        if not dest.exists():
+            dest.write_text(
+                "# Netscape HTTP Cookie File\n"
+                "# Paste exported YouTube cookies below this line, then save & quit.\n"
+                "# Export with the \"Get cookies.txt LOCALLY\" extension (Chrome/Brave).\n",
+                encoding="utf-8",
+            )
+        click.echo("")
+        click.echo("Cookie file: " + str(dest))
+        click.echo("Get cookies in Netscape format:")
+        click.echo(
+            "  https://chromewebstore.google.com/detail/"
+            "get-cookies-txt-locally/cclelndahbckppfgpfmdgmhncnolffba"
+        )
+        click.echo("  1. Open youtube.com logged in as your channel")
+        click.echo("  2. Export cookies.txt with that extension")
+        click.echo("  3. Paste its contents into the file that opens now")
+        click.echo("")
+        from common.cli.helpers import open_editor
+
+        open_editor(dest)
+
+    @cookies_group.command("show")
+    def cookies_show_cmd():
+        """Show the cookies file path and whether it exists."""
+        from common.youtube.auth import get_cookies_path
+
+        dest = get_cookies_path()
+        click.echo(f"Cookies file: {dest}")
+        if dest.exists():
+            size = dest.stat().st_size
+            click.echo(f"  Status: exists ({size} bytes)")
+        else:
+            click.echo("  Status: does not exist (run 'youtube setup cookies')")
+
+    @cookies_group.command("locate")
+    def cookies_locate_cmd():
+        """Show the cookies file path only."""
+        from common.youtube.auth import get_cookies_path
+
+        click.echo(str(get_cookies_path()))
+
+    # yt-dlp resolves Chromium-based browser cookie DBs relative to
+    # ``$XDG_CONFIG_HOME`` (default ``~/.config``). Snap installs (Brave,
+    # Chromium) keep their profile under ``~/snap/<pkg>/current/.config``
+    # instead, so yt-dlp can't find them. Map each browser to the extra config
+    # roots to probe; the first one holding a Cookies DB wins.
+    _SNAP_CONFIG_ROOTS = {
+        "brave": ("~/snap/brave/current/.config", "~/snap/brave/common/.config"),
+        "chromium": ("~/snap/chromium/current/.config",),
+    }
+
+    def _browser_config_home(browser: str) -> "Path | None":
+        """Return the XDG config root that holds ``browser``'s cookie DB.
+
+        Probes the standard ``~/.config`` first, then snap roots. Returns None
+        when no candidate contains a Cookies file (yt-dlp will try its default
+        and fail cleanly).
+        """
+        from pathlib import Path as _P
+
+        rel = {
+            "brave": "BraveSoftware/Brave-Browser",
+            "chromium": "chromium",
+        }.get(browser, browser)
+
+        candidates = [_P("~/.config").expanduser()]
+        for raw in _SNAP_CONFIG_ROOTS.get(browser, ()):
+            candidates.append(_P(raw).expanduser())
+
+        for base in candidates:
+            root = base / rel
+            if not root.is_dir():
+                continue
+            # Any profile dir containing a Cookies DB is good enough.
+            if any(child.joinpath("Cookies").exists() for child in root.iterdir()
+                   if child.is_dir()):
+                return base
+        return None
+
+    def _extract_cookies_from_browser(browser: str, dest: Path) -> bool:
+        """Load cookies from a browser session and write them to ``dest``.
+
+        Returns True on success. Never raises — any failure returns False so the
+        caller can fall back to the manual flow.
+        """
+        try:
+            import yt_dlp
+        except ImportError:
+            click.echo("yt-dlp not installed; cannot extract cookies.")
+            return False
+
+        # Snap browsers live outside ~/.config; point yt-dlp at the right root.
+        import os
+
+        prev_xdg = os.environ.get("XDG_CONFIG_HOME")
+        config_home = _browser_config_home(browser)
+        if config_home is not None:
+            os.environ["XDG_CONFIG_HOME"] = str(config_home)
+            click.echo(f"  using browser config root: {config_home}")
+
+        opts = {
+            "cookiesfrombrowser": (browser,),
+            "cookies": str(dest),
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                # Accessing the cookiejar triggers the browser load; save writes
+                # the loaded cookies to dest without any network call.
+                ydl.cookiejar.save(ignore_discard=True, ignore_expires=True)
+        except Exception as exc:
+            click.echo(f"  extraction error: {exc}")
+            return False
+        finally:
+            # Restore the caller's environment regardless of outcome.
+            if prev_xdg is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = prev_xdg
+        return dest.exists() and dest.stat().st_size > 0
 
     @setup_group.group("channel-list", invoke_without_command=True)
     @click.pass_context

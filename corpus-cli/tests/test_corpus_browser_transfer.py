@@ -222,7 +222,7 @@ def _stub_verify(monkeypatch, calls):
             "found": True,
             "channel_id": kwargs["channel_id"],
             "channel_title": "Dest channel",
-            "upload_status": "processed",
+            "upload_status": "succeeded",
             "privacy_status": kwargs["privacy"],
         }
 
@@ -381,6 +381,51 @@ def test_full_transfer_does_not_roll_back_once_source_is_deleted(monkeypatch, tm
     assert dest.get_document("youtube", "new1") is not None
 
 
+def test_full_transfer_keeps_source_when_destination_still_processing(monkeypatch, tmp_path):
+    """Landed-but-slow must not delete the source nor roll back the upload."""
+    source, dest = _source_store(), _dest_store()
+    _stub_media(monkeypatch, tmp_path)
+    _stub_upload(monkeypatch, [])
+    deletes = []
+    monkeypatch.setattr(
+        transfer,
+        "delete_videos",
+        lambda profile, ids: deletes.append((profile, list(ids))) or {"deleted": []},
+    )
+
+    # verify_upload returns the private marker: on-channel, still transcoding.
+    monkeypatch.setattr(
+        transfer,
+        "verify_upload",
+        lambda profile, video_id, **kwargs: {
+            "found": True,
+            "channel_id": kwargs["channel_id"],
+            "upload_status": "uploaded",
+            "privacy_status": kwargs["privacy"],
+            "_processing": True,
+        },
+    )
+
+    result = transfer.transfer_items(
+        [_item(source)],
+        source_profile="source",
+        source_config={},
+        source_store=source,
+        dest_profile="dest",
+        dest_store=dest,
+        dest_channel_id="DESTCHAN",
+        mode="full",
+        privacy="unlisted",
+    )
+
+    assert result["failed"] == 0
+    assert "still processing" in result["items"][0]["warning"]
+    # Source is kept (no delete call at all) and the upload is not rolled back.
+    assert deletes == []
+    assert source.get_document("youtube", "v1") is not None
+    assert dest.get_document("youtube", "new1") is not None
+
+
 def test_quota_error_aborts_the_batch(monkeypatch, tmp_path):
     source, dest = _source_store(), _dest_store()
     _stub_media(monkeypatch, tmp_path)
@@ -414,6 +459,159 @@ def test_preflight_rejects_same_profile_and_unknown_mode(monkeypatch):
     with pytest.raises(transfer.TransferError, match="Unknown transfer mode"):
         transfer.preflight(
             items, source_profile="source", dest_profile="dest", mode="nope"
+        )
+
+
+def _stub_video_info(monkeypatch, statuses):
+    """Feed verify_upload a scripted sequence of video_info dicts."""
+    seq = list(statuses)
+
+    def _info(profile, video_id):
+        return seq.pop(0) if seq else seq_last[0]
+
+    seq_last = [statuses[-1]]
+    monkeypatch.setattr(transfer, "video_info", _info)
+
+
+def test_verify_upload_accepts_succeeded(monkeypatch):
+    _stub_video_info(
+        monkeypatch,
+        [
+            {
+                "found": True,
+                "channel_id": "DESTCHAN",
+                "upload_status": "succeeded",
+                "privacy_status": "unlisted",
+            }
+        ],
+    )
+    result = transfer.verify_upload(
+        "dest", "new1", channel_id="DESTCHAN", privacy="unlisted", sleep=lambda _: None
+    )
+    assert result["upload_status"] == "succeeded"
+
+
+def test_verify_upload_accepts_processed(monkeypatch):
+    """YouTube's real terminal state is 'processed' (after ~30-60s)."""
+    _stub_video_info(
+        monkeypatch,
+        [
+            {
+                "found": True,
+                "channel_id": "DESTCHAN",
+                "upload_status": "processed",
+                "privacy_status": "unlisted",
+            }
+        ],
+    )
+    result = transfer.verify_upload(
+        "dest", "new1", channel_id="DESTCHAN", privacy="unlisted", sleep=lambda _: None
+    )
+    assert result["upload_status"] == "processed"
+
+
+def test_verify_upload_landed_but_slow_returns_processing_marker(monkeypatch):
+    """Landed on-channel but still 'uploaded' at budget end → success + marker.
+
+    This is the case that used to delete a good upload: the video is on the
+    right channel, just transcoding slowly. It must NOT raise.
+    """
+    _stub_video_info(
+        monkeypatch,
+        [
+            {
+                "found": True,
+                "channel_id": "DESTCHAN",
+                "upload_status": "uploaded",
+                "privacy_status": "unlisted",
+            }
+        ],
+    )
+    result = transfer.verify_upload(
+        "dest",
+        "new1",
+        channel_id="DESTCHAN",
+        privacy="unlisted",
+        attempts=2,
+        sleep=lambda _: None,
+    )
+    assert result["_processing"] is True
+    assert result["channel_id"] == "DESTCHAN"
+
+
+def test_verify_upload_never_landed_raises(monkeypatch):
+    """Never on the expected channel → failure (rollback is appropriate)."""
+    _stub_video_info(
+        monkeypatch,
+        [
+            {
+                "found": False,
+                "channel_id": "",
+                "upload_status": "",
+                "privacy_status": "",
+            }
+        ],
+    )
+    with pytest.raises(transfer.TransferError, match="never appeared"):
+        transfer.verify_upload(
+            "dest",
+            "new1",
+            channel_id="DESTCHAN",
+            privacy="unlisted",
+            attempts=2,
+            sleep=lambda _: None,
+        )
+
+
+def test_verify_upload_reports_progress(monkeypatch):
+    """on_progress fires each poll with status and elapsed seconds."""
+    _stub_video_info(
+        monkeypatch,
+        [
+            {
+                "found": True,
+                "channel_id": "DESTCHAN",
+                "upload_status": "uploaded",
+                "privacy_status": "unlisted",
+            },
+            {
+                "found": True,
+                "channel_id": "DESTCHAN",
+                "upload_status": "processed",
+                "privacy_status": "unlisted",
+            },
+        ],
+    )
+    seen: list[tuple[int, str | None, float]] = []
+    transfer.verify_upload(
+        "dest",
+        "new1",
+        channel_id="DESTCHAN",
+        privacy="unlisted",
+        delay=5.0,
+        sleep=lambda _: None,
+        on_progress=lambda a, s, e: seen.append((a, s, e)),
+    )
+    assert seen  # at least one progress callback fired
+    assert seen[0][1] == "uploaded"
+
+
+def test_verify_upload_raises_on_failed(monkeypatch):
+    _stub_video_info(
+        monkeypatch,
+        [
+            {
+                "found": True,
+                "channel_id": "DESTCHAN",
+                "upload_status": "failed",
+                "failure_reason": "codec not allowed",
+                "privacy_status": "unlisted",
+            }
+        ],
+    )
+    with pytest.raises(transfer.TransferError, match="failed processing"):
+        transfer.verify_upload(
+            "dest", "new1", channel_id="DESTCHAN", privacy="unlisted", sleep=lambda _: None
         )
 
 

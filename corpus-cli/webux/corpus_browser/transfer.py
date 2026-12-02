@@ -205,29 +205,68 @@ def verify_upload(
     *,
     channel_id: str,
     privacy: str,
-    attempts: int = 8,
-    delay: float = 3.0,
+    attempts: int = 240,
+    delay: float = 5.0,
     sleep: Callable[[float], None] = time.sleep,
+    on_progress: Callable[[int, str | None, float], None] | None = None,
 ) -> dict:
-    """Wait until the destination video exists, is processed and on-channel."""
+    """Wait until the destination video exists, is processed and on-channel.
+
+    YouTube's ``status.uploadStatus`` advances ``uploaded`` → ``processed``
+    (some accounts report ``succeeded``) → or ``failed``. Processing a fresh
+    upload is variable — ~40s for a short clip, minutes for a large one — so the
+    default budget is ~20 minutes and progress is reported via ``on_progress``
+    (called ``(attempt, upload_status, elapsed_seconds)`` each poll).
+
+    Crucially, a slow transcode is **not** a failure: if the video has landed on
+    the expected channel but is still processing when the budget runs out, the
+    last info dict is returned with a private ``"_processing": True`` marker so
+    the caller keeps the source and surfaces a warning instead of rolling back a
+    perfectly good upload. :class:`TransferError` is raised only when the video
+    never appears on the expected channel (the real failure the rollback guards
+    against) or when YouTube reports ``failed``.
+    """
     last: dict = {}
+    on_channel_seen = False
     for index in range(max(1, attempts)):
         last = video_info(profile, video_id)
         on_channel = last.get("channel_id") == channel_id
-        ready = last.get("upload_status") in ("", "processed", None)
-        if last.get("found") and on_channel and ready:
-            if privacy and last.get("privacy_status") != privacy:
-                raise TransferError(
-                    f"Destination video privacy is "
-                    f"{last.get('privacy_status')!r}, expected {privacy!r}."
-                )
-            return last
+        upload_status = last.get("upload_status")
+        if upload_status == "failed":
+            reason = (
+                last.get("failure_reason")
+                or last.get("rejection_reason")
+                or "no reason given"
+            )
+            raise TransferError(
+                f"Destination video {video_id} failed processing on "
+                f"{profile}: {reason}."
+            )
+        ready = upload_status in ("processed", "succeeded", "", None)
+        if last.get("found") and on_channel:
+            on_channel_seen = True
+            if ready:
+                if privacy and last.get("privacy_status") != privacy:
+                    raise TransferError(
+                        f"Destination video privacy is "
+                        f"{last.get('privacy_status')!r}, expected {privacy!r}."
+                    )
+                return last
+        if on_progress is not None:
+            on_progress(index, upload_status, index * delay)
         if index < attempts - 1:
             sleep(delay)
+
+    # Budget exhausted. Landed-but-slow is success-with-warning, not failure.
+    if on_channel_seen and last.get("channel_id") == channel_id:
+        marked = dict(last)
+        marked["_processing"] = True
+        return marked
     raise TransferError(
-        "Destination video could not be verified on the target channel "
+        "Destination video never appeared on the target channel "
         f"(found={last.get('found')}, channel={last.get('channel_id')}, "
-        f"upload_status={last.get('upload_status')})."
+        f"expected channel={channel_id}). The upload did not land; the "
+        f"destination copy has been rolled back."
     )
 
 
@@ -240,9 +279,19 @@ def transfer_workdir() -> Path:
     return path
 
 
-def source_cookies(source_config: dict) -> str | None:
-    cookies = ((source_config or {}).get("youtube") or {}).get("cookies")
-    return str(Path(str(cookies)).expanduser()) if cookies else None
+def source_cookies(source_config: dict, source_profile: str | None = None) -> str | None:
+    """Resolve the yt-dlp cookies file for the source profile.
+
+    Prefers an explicit ``youtube.cookies`` in the source config; otherwise
+    falls back to the conventional ``<auth dir>/cookies.txt`` for the profile.
+    Returns the expanded path string, or None when no cookies file is available
+    (so the caller downloads anonymously).
+    """
+    from common.youtube.auth import resolve_cookies_path
+
+    configured = ((source_config or {}).get("youtube") or {}).get("cookies")
+    path = resolve_cookies_path(configured, source_profile)
+    return str(path) if path.exists() else None
 
 
 def _resolve_downloaded(target: Path, video_id: str) -> Path | None:
@@ -310,6 +359,24 @@ def download_video(
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.download([url])
     except Exception as exc:
+        message = str(exc)
+        lowered = message.lower()
+        blocked = (
+            "403" in message
+            or "forbidden" in lowered
+            or "sign in to confirm" in lowered
+            or "not a bot" in lowered
+        )
+        if blocked and not cookies:
+            raise TransferError(
+                f"YouTube blocked the download of {video_id} "
+                f"(403 / bot check). This is common for unlisted or "
+                f"restricted videos downloaded anonymously. Run "
+                f"`youtube setup cookies` to load your Brave session, "
+                f"then retry. If it still fails, an outdated yt-dlp can "
+                f"cause the same error — run `pip install -U 'yt-dlp[default]'`. "
+                f"Original error: {message}"
+            ) from exc
         raise TransferError(f"Download failed: {exc}") from exc
     finished = _resolve_downloaded(target, video_id)
     if finished is None:
@@ -594,7 +661,7 @@ def transfer_items(
     result = _Result(items, on_update)
     result._emit()
     workdir = transfer_workdir()
-    cookies = source_cookies(source_config)
+    cookies = source_cookies(source_config, source_profile)
 
     for index, item in enumerate(items):
         video_id = item["source_id"]
@@ -641,13 +708,31 @@ def transfer_items(
             result.update(index, new_video_id=new_id, new_url=new_url)
 
             result.update(index, state="verifying", detail=f"{new_id} on {dest_profile}")
+
+            def _verify_progress(attempt: int, status: str | None, elapsed: float) -> None:
+                label = status or "uploaded"
+                result.update(
+                    index,
+                    state="verifying",
+                    detail=f"{new_id} · {label} · {elapsed:.0f}s",
+                )
+
             channel = verify_upload(
                 dest_profile,
                 new_id,
                 channel_id=dest_channel_id,
                 privacy=privacy,
                 sleep=sleep,
+                on_progress=_verify_progress,
             )
+            # Private marker: video landed but is still transcoding. Not a
+            # failure — keep the source and warn instead of rolling back.
+            still_processing = bool(channel.pop("_processing", False))
+            if still_processing:
+                warning = (
+                    f"uploaded to {dest_profile} but YouTube is still "
+                    f"processing it; source kept as a safety copy"
+                )
 
             if mode in ("video+corpus", "full"):
                 result.update(index, state="copying", detail="corpus entry")
@@ -664,7 +749,7 @@ def transfer_items(
                 )
                 result.update(index, new_handle=new_handle)
 
-            if mode == "full":
+            if mode == "full" and not still_processing:
                 result.update(index, state="deleting", detail="source")
                 delete_videos(source_profile, [video_id])
                 source_deleted = True

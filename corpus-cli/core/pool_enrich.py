@@ -153,9 +153,11 @@ def extract_ytdlp_info(video_id: str, cookies: str | None = None) -> dict:
 
 def _config_cookies() -> str | None:
     from common.core.config import load_config
+    from common.youtube.auth import resolve_cookies_path
 
     yt_cfg = load_config().get("youtube", {})
-    return yt_cfg.get("cookies")
+    path = resolve_cookies_path(yt_cfg.get("cookies"))
+    return str(path) if path.exists() else None
 
 
 def _bot_cooldown_seconds() -> int:
