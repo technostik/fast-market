@@ -14,6 +14,10 @@ Provides the persistence layer for document storage, chunk management, and sync 
 - Persist documents with their metadata and content hashes for change detection
 - Manage chunk storage including embeddings for semantic search (embedding_json stored as JSON string)
 - Maintain FTS5 virtual tables for keyword search through raw SQL
+- Match titles lexically (`title_search`): titles are not embedded and not in
+  the FTS index, so the match is a case/accent-insensitive substring scan
+- Return one row per document from every search (`keyword_search`,
+  `semantic_search`, `title_search`) — chunk hits are grouped/deduped
 - Track sync failures with retry counts and error types (transient/permanent)
 - Handle database migrations through Alembic (auto-run on startup)
 - Provide cursor strategies for incremental sync:

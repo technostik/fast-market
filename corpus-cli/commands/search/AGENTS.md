@@ -14,3 +14,8 @@ SearchFilters fields. To add a new filter:
 
 `register(plugin_manifests) -> CommandManifest`
 Called once at startup after plugin discovery.
+
+`--scope all|title|transcript` picks where the query is matched (default
+`all`). Title matching is lexical (`store.title_search`) because titles are
+neither embedded nor in the chunk FTS index; `_run_search` merges title hits
+ahead of the mode's hits, one row per document.

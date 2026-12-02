@@ -517,6 +517,11 @@ def browse(
 def search(
     q: str = Query(""),
     mode: str = Query("keyword", pattern="^(keyword|semantic)$"),
+    scope: str = Query(
+        "all",
+        pattern="^(all|title|transcript)$",
+        description="Where to look: titles, transcripts, or both (default).",
+    ),
     limit: int = Query(500, ge=1, le=500),
     source: Optional[str] = Query(None),
     since: Optional[str] = Query(None),
@@ -527,7 +532,7 @@ def search(
     profile: Optional[str] = Query(None, description="Profile/persona to read"),
 ):
     from core.embedder import Embedder
-    from storage.sqlalchemy_store import SearchFilters
+    from storage.sqlalchemy_store import SearchFilters, search_documents
 
     store = _backend_factory(profile)["store"]
     filters = SearchFilters(
@@ -541,18 +546,19 @@ def search(
     )
 
     if not q.strip():
-        return {"query": q, "mode": mode, "results": []}
+        return {"query": q, "mode": mode, "scope": scope, "results": []}
 
-    if mode == "semantic":
-        embedder = Embedder()
-        vector = embedder.embed_texts([q])[0][1]
-        results = store.semantic_search(vector, limit=limit, filters=filters)
-    else:
-        results = store.keyword_search(q, limit=limit, filters=filters)
+    # Title matching is lexical (titles are not embedded and not in the chunk
+    # FTS index), so "title" scope ignores the mode.
+    embedder = Embedder() if mode == "semantic" and scope != "title" else None
+    results = search_documents(
+        store, embedder, q, mode, scope, limit, filters
+    )
 
     return {
         "query": q,
         "mode": mode,
+        "scope": scope,
         "results": [
             {
                 "handle": r.handle,

@@ -61,6 +61,64 @@ def test_keyword_search(store):
     assert len(results) == 1
 
 
+def test_keyword_search_returns_one_row_per_document(store):
+    store.upsert_document(
+        Document(source_plugin="obsidian", source_id="1", title="t", raw_text="hello world"),
+        "h1",
+    )
+    store.replace_chunks(
+        "obsidian",
+        "1",
+        [
+            Chunk("obsidian", "1", 0, "hello one", "c1", [1.0, 0.0]),
+            Chunk("obsidian", "1", 1, "hello two", "c2", [1.0, 0.0]),
+        ],
+    )
+    results = store.keyword_search("hello", 5)
+    assert len(results) == 1
+    assert results[0].source_id == "1"
+
+
+def test_title_search_matches_case_and_accents(store):
+    store.upsert_document(
+        Document(
+            source_plugin="youtube", source_id="v1",
+            title="Économie du don", raw_text="body", handle="yt-economie",
+        ),
+        "h1",
+    )
+    store.upsert_document(
+        Document(
+            source_plugin="youtube", source_id="v2",
+            title="Autre sujet", raw_text="body", handle="yt-autre",
+        ),
+        "h2",
+    )
+    assert [r.handle for r in store.title_search("economie", 5)] == ["yt-economie"]
+    assert [r.handle for r in store.title_search("ÉCONOMIE", 5)] == ["yt-economie"]
+    assert [r.handle for r in store.title_search("du don", 5)] == ["yt-economie"]
+    # Words may be given in any order.
+    assert [r.handle for r in store.title_search("don economie", 5)] == ["yt-economie"]
+    assert store.title_search("economie sujet", 5) == []
+    assert store.title_search("zzz", 5) == []
+    assert store.title_search("   ", 5) == []
+
+
+def test_title_search_respects_filters(store):
+    from storage.sqlalchemy_store import SearchFilters
+
+    store.upsert_document(
+        Document(
+            source_plugin="youtube", source_id="v1", title="Sujet partagé",
+            raw_text="body", handle="yt-sujet",
+        ),
+        "h1",
+    )
+    assert len(store.title_search("sujet", 5)) == 1
+    assert store.title_search("sujet", 5, SearchFilters(source="obsidian")) == []
+    assert len(store.title_search("sujet", 5, SearchFilters(source="youtube"))) == 1
+
+
 def test_auto_migration_adds_privacy_status(tmp_path):
     db_path = tmp_path / "legacy.db"
     conn = sqlite3.connect(db_path)

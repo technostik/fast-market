@@ -10,11 +10,18 @@ from commands.helpers import build_engine, fmt_duration, make_filters, out
 def register(plugin_manifests: dict) -> CommandManifest:
     @click.command(
         "search",
-        help="Search indexed documents using semantic (embedding-based) or keyword (FTS) matching.",
+        help="Search indexed documents using semantic (embedding-based) or keyword (FTS) matching, over titles and/or transcripts.",
     )
     @click.argument("query")
     @click.option(
         "--mode", type=click.Choice(["semantic", "keyword"]), default="semantic"
+    )
+    @click.option(
+        "--scope",
+        type=click.Choice(["all", "title", "transcript"]),
+        default="all",
+        help="Search titles, transcripts, or both (default). Title matching is "
+        "lexical and case/accent-insensitive.",
     )
     @click.option("--limit", "-l", type=int, default=5)
     @click.option(
@@ -24,14 +31,14 @@ def register(plugin_manifests: dict) -> CommandManifest:
         "--format", "-F", "fmt", type=click.Choice(["json", "text"]), default="text"
     )
     @click.pass_context
-    def search_cmd(ctx, query, mode, limit, source, fmt, **kwargs):
+    def search_cmd(ctx, query, mode, scope, limit, source, fmt, **kwargs):
+        from storage.sqlalchemy_store import search_documents
+
         engine, _, store = build_engine(ctx.obj["verbose"])
         filters = make_filters(source=source, **kwargs)
-        if mode == "keyword":
-            results = store.keyword_search(query, limit, filters)
-        else:
-            vector = engine.embedder.embed_texts([query])[0][1]
-            results = store.semantic_search(vector, limit, filters)
+        results = search_documents(
+            store, engine.embedder, query, mode, scope, limit, filters
+        )
 
         if fmt == "json":
             out(
@@ -84,6 +91,7 @@ def _build_router() -> APIRouter:
     def search(
         q: str,
         mode: str = "semantic",
+        scope: str = "all",
         limit: int = 5,
         source: str | None = None,
         video_type: str | None = None,
@@ -98,6 +106,7 @@ def _build_router() -> APIRouter:
         from common.core.config import load_config
         from core.embedder import Embedder
         from storage.sqlite_store import SQLiteStore, SearchFilters
+        from storage.sqlalchemy_store import search_documents
 
         config = load_config()
         store = SQLiteStore(config.get("db_path"))
@@ -113,13 +122,11 @@ def _build_router() -> APIRouter:
             max_size=max_size,
             privacy_status=privacy_status,
         )
-        if mode == "keyword":
-            results = store.keyword_search(q, limit, filters)
-        elif mode == "semantic":
-            vector = embedder.embed_texts([q])[0][1]
-            results = store.semantic_search(vector, limit, filters)
-        else:
+        if mode not in ("keyword", "semantic"):
             raise HTTPException(status_code=400, detail="Invalid mode")
+        if scope not in ("all", "title", "transcript"):
+            raise HTTPException(status_code=400, detail="Invalid scope")
+        results = search_documents(store, embedder, q, mode, scope, limit, filters)
         return [
             {
                 "handle": r.handle,

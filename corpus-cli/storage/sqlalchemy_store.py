@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -375,6 +376,12 @@ class SQLAlchemyStore:
     def keyword_search(
         self, query: str, limit: int, filters: SearchFilters | None = None
     ) -> list[SearchResult]:
+        """FTS5 over chunks, one row per matching document.
+
+        A document may match through many chunks; grouping in SQL keeps the
+        candidate pool at ``limit * 5`` *documents* (not chunks) and the
+        excerpt comes from one of the matching chunks.
+        """
         with self._session() as session:
             rows = (
                 session.execute(
@@ -385,6 +392,7 @@ class SQLAlchemyStore:
                     FROM chunks_fts c
                     JOIN documents d ON d.source_plugin=c.source_plugin AND d.source_id=c.source_id
                     WHERE chunks_fts MATCH :query
+                    GROUP BY c.source_plugin, c.source_id
                     LIMIT :limit
                     """
                     ),
@@ -407,7 +415,55 @@ class SQLAlchemyStore:
             )
             for row in rows
         ]
-        return _apply_filters(results, filters)[:limit]
+        return _dedupe_by_document(_apply_filters(results, filters))[:limit]
+
+    def title_search(
+        self, query: str, limit: int, filters: SearchFilters | None = None
+    ) -> list[SearchResult]:
+        """Match documents whose *title* contains the query.
+
+        Titles are neither embedded nor in the FTS index (which covers chunks
+        only), so this is a lexical match. It runs in Python on the light
+        document columns: SQLite's LIKE/lower() are ASCII-only and titles are
+        full of accents. Every word of the query must appear in the title, in
+        any order ("bureaucratie systeme" finds "BUREAUCRATIE : ... LE SYSTÈME
+        ..."). The table is small enough (thousands of rows) for a full scan;
+        ``excerpt`` is the head of the transcript for context.
+        """
+        words = _fold(query).split()
+        if not words:
+            return []
+        with self._session() as session:
+            rows = (
+                session.execute(
+                    text(
+                        """
+                    SELECT handle, source_plugin, source_id, title,
+                           substr(raw_text, 1, 220) AS excerpt,
+                           duration_seconds, privacy_status, profile
+                    FROM documents
+                    """
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        results = [
+            SearchResult(
+                source_plugin=row["source_plugin"],
+                source_id=row["source_id"],
+                handle=row["handle"],
+                title=row["title"],
+                excerpt=row["excerpt"] or "",
+                score=1.0,
+                profile=row["profile"],
+                duration_seconds=row["duration_seconds"],
+                privacy_status=row["privacy_status"],
+            )
+            for row in rows
+            if all(word in _fold(row["title"] or "") for word in words)
+        ]
+        return _dedupe_by_document(_apply_filters(results, filters))[:limit]
 
     def semantic_search(
         self,
@@ -415,6 +471,7 @@ class SQLAlchemyStore:
         limit: int,
         filters: SearchFilters | None = None,
     ) -> list[SearchResult]:
+        """Cosine similarity over chunk embeddings, one row per document."""
         with self._session() as session:
             rows = (
                 session.execute(
@@ -451,7 +508,7 @@ class SQLAlchemyStore:
             )
             for score, row in scored
         ]
-        return _apply_filters(results, filters)[:limit]
+        return _dedupe_by_document(_apply_filters(results, filters))[:limit]
 
     def list_documents(
         self,
@@ -1309,6 +1366,80 @@ class SQLAlchemyStore:
             "privacy_status": row.privacy_status,
             "metadata": json.loads(row.metadata_json or "{}"),
         }
+
+
+def _fold(value: str) -> str:
+    """Case- and accent-insensitive form used for title matching."""
+    decomposed = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
+
+
+def _dedupe_by_document(results: list[SearchResult]) -> list[SearchResult]:
+    """Keep one row per document: chunk hits repeat the same source document.
+
+    ``results`` is score-ordered by the caller, so the first occurrence of a
+    document is the best one. Keyed on (source_plugin, source_id) — the true
+    document identity — not on the handle, which may be empty in edge cases.
+    """
+    seen: set[tuple[str, str]] = set()
+    out: list[SearchResult] = []
+    for item in results:
+        key = (item.source_plugin, item.source_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def merge_title_first(
+    title_hits: list[SearchResult], other_hits: list[SearchResult]
+) -> list[SearchResult]:
+    """Title matches first, then the other hits, one row per document.
+
+    Used when the scope is "all": an explicit title match is the strongest
+    signal, and titles are never embedded so they cannot come from a
+    transcript/embedding search.
+    """
+    seen = {(item.source_plugin, item.source_id) for item in title_hits}
+    merged = list(title_hits)
+    for item in other_hits:
+        key = (item.source_plugin, item.source_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+    return merged
+
+
+def search_documents(
+    store: "SQLAlchemyStore",
+    embedder: Any | None,
+    query: str,
+    mode: str,
+    scope: str,
+    limit: int,
+    filters: SearchFilters | None = None,
+) -> list[SearchResult]:
+    """One scoped search: titles, transcripts, or both (title hits first).
+
+    Single source of truth for the scope semantics, shared by the CLI command
+    and the corpus browser. Title matching is lexical (titles are neither
+    embedded nor in the chunk FTS index), so the "title" scope ignores ``mode``.
+    ``embedder`` is only touched when ``mode == "semantic"``.
+    """
+    if scope == "title":
+        return store.title_search(query, limit, filters)
+    if mode == "keyword":
+        results = store.keyword_search(query, limit, filters)
+    else:
+        vector = embedder.embed_texts([query])[0][1]
+        results = store.semantic_search(vector, limit, filters)
+    if scope == "all":
+        return merge_title_first(
+            store.title_search(query, limit, filters), results
+        )[:limit]
+    return results
 
 
 def _apply_filters(

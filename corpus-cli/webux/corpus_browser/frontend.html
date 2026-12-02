@@ -92,10 +92,15 @@
 <main class="webux-page">
   <div class="header">
     <h1>Corpus Browser</h1>
-    <input id="q" placeholder="Search transcripts…" />
+    <input id="q" placeholder="Search titles and transcripts…" />
     <select id="mode">
       <option value="keyword">keyword</option>
       <option value="semantic">semantic</option>
+    </select>
+    <select id="scope" title="Where to search: video/note titles, transcripts, or both. Title matching is always lexical (case- and accent-insensitive).">
+      <option value="all">title + transcript</option>
+      <option value="title">title only</option>
+      <option value="transcript">transcript only</option>
     </select>
     <button id="searchBtn">Search</button>
     <button id="browseBtn">Browse All</button>
@@ -634,7 +639,8 @@ async function search() {
   state.mode = 'search';
   state.currentPage = 0;
   const p = currentParams();
-  p.set('q', q); p.set('mode', $('mode').value); p.set('limit', 500);
+  p.set('q', q); p.set('mode', $('mode').value); p.set('scope', $('scope').value);
+  p.set('limit', 500);
   $('tbody').innerHTML = '<tr><td colspan="99" class="loading">Searching…</td></tr>';
   const r = await fetch(API + '/search?' + p);
   const data = await r.json().catch(() => ({}));
@@ -1147,6 +1153,9 @@ async function pollSyncJob(jobId) {
 
 // ── wiring ───────────────────────────────────────────────────────────────────
 $('searchBtn').onclick = search;
+$('q').onkeydown = e => { if (e.key === 'Enter') search(); };
+$('scope').onchange = () => { if (state.mode === 'search' && $('q').value.trim()) search(); };
+$('mode').onchange = () => { if (state.mode === 'search' && $('q').value.trim()) search(); };
 $('browseBtn').onclick = () => browse(0);
 $('applyBtn').onclick = () => { savePrefs(); loadFields(); loadColumns(); browse(0); };
 $('sourceFilter').onchange = () => { savePrefs(); loadFields(); loadColumns(); browse(0); };

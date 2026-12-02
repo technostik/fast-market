@@ -12,9 +12,12 @@ All heavy imports are deferred to handler call time (lazy=True).
 ### corpus_browser/
 Advanced corpus browser with filtering, sorting, and content preview.
 Provides bird's eye view of indexed content for content creation workflows.
-Supports keyword/semantic search with advanced filters (source, date range, duration).
+Supports keyword/semantic search over transcripts plus lexical title search
+(`scope=all|title|transcript`, default `all` — title hits come first), with
+advanced filters (source, date range, duration).
 Displays full transcripts/markdown with title and description on click.
-Reuses existing corpus storage and search logic.
+Reuses existing corpus storage and search logic (`title_search`,
+`keyword_search`, `semantic_search` — all return one row per document).
 
 ## Entry Point
 Declared in corpus-cli/pyproject.toml under [project.entry-points."fast_market.webux_plugins"].
