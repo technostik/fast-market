@@ -1,3 +1,6 @@
 [submodule "rag-cli/_vendor/pageindex-upstream"]
 	path = rag-cli/_vendor/pageindex-upstream
 	url = https://github.com/VectifyAI/PageIndex.git
+[submodule "procoding"]
+	path = procoding
+	url = https://github.com/technostik/agentic-coding-pro.git
