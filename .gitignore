@@ -7,6 +7,9 @@ tests/fixtures/data/fast-market/skills/test-guess/LEARN.md
 session
 recordings
 .opencode
+.opencode-telegram*
+.teleprompt*
+openspec/
 .qwen
 .kilo
 .claude
