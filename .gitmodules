@@ -4,3 +4,6 @@
 [submodule "procoding"]
 	path = procoding
 	url = https://github.com/technostik/agentic-coding-pro.git
+[submodule "openspec"]
+	path = openspec
+	url = https://github.com/technostik/fast-market-specs.git
