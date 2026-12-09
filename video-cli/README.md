@@ -74,7 +74,8 @@ The shared Click group also accepts these global options:
 | `video burn-subtitles VIDEO ASS` | Burn ASS subtitles into a video, optionally at top, middle, or bottom |
 | `video cut INPUT` | Trim a video at a timestamp using stream copy |
 | `video short-extractor INPUT` | Extract one clip or a JSON segment list and convert to 9:16 (portrait) |
-| `video concat INPUT... -o OUTPUT` | Concatenate two or more videos |
+| `video concat INPUT... -o OUTPUT` | Concatenate two or more videos (or audio files) |
+| `video podcast AUDIO... -o OUTPUT` | Merge audio, remove silence, and loop a background video |
 | `video duration INPUT` | Print a video duration in seconds |
 | `video assemble IMAGE AUDIO` | Create a Ken Burns clip from an image and audio |
 | `video generate PROMPT` | Generate a video from text (or a still image) via fal.ai |
@@ -239,17 +240,39 @@ video short-extractor talk.mp4 --segments segments.json --layout fit-blur --outp
 
 ### `video concat INPUT_FILES... -o OUTPUT`
 
-Concatenate at least two videos with a hard cut and no transition. Local processing re-encodes with H.264/AAC so source codecs and dimensions can differ.
+Concatenate at least two videos with a hard cut and no transition. Local processing re-encodes with H.264/AAC so source codecs and dimensions can differ; `--copy` uses the ffmpeg concat demuxer with `-c copy` instead, which is fast and lossless but requires every input to share codec, resolution and container. `--copy` works for audio-only files too.
 
 | Option | Short | Description | Default |
 |--------|-------|-------------|---------|
-| `INPUT_FILES...` | — | Two or more existing videos | at least 2 required |
+| `INPUT_FILES...` | — | Two or more existing media files | at least 2 required |
 | `--output` | `-o` | Output path | required |
+| `--copy` / `--reencode` | — | Stream-copy (same encoding required) or re-encode | `--reencode` |
 | `--modal` / `--local` | — | Run on Modal or locally | `--local` |
 
 ```bash
 video concat part-01.mp4 part-02.mp4 -o episode.mp4
 video concat scene-a.mov scene-b.mov scene-c.mov -o scene.mp4 --modal
+video concat part-01.mp4 part-02.mp4 -o episode.mp4 --copy
+```
+
+### `video podcast INPUT_AUDIO... -o OUTPUT --background BG`
+
+Build a video podcast in one command: concatenate the audio clips, optionally remove silence, then loop a silent background video underneath for the whole audio length. Inputs must share one audio format within a run (they are stream-copied before trimming); different runs may use different formats. The output is always an H.264/AAC MP4 at the background's native resolution.
+
+| Option | Short | Description | Default |
+|--------|-------|-------------|---------|
+| `INPUT_AUDIO...` | — | One or more audio files, same format | at least 1 required |
+| `--output` | `-o` | Output MP4 path | required |
+| `--background` | `-b` | Silent video looped under the audio | required |
+| `--no-remove-silence` | — | Merge the audio without trimming pauses | off |
+| `--threshold` | `-t` | Silence threshold in dB | video config / `-55.0` |
+| `--min-silence-duration` | — | Max silence kept between speech, in ms | video config / `150` |
+| `--preset` | — | x264 preset for the background render | `veryfast` |
+| `--crf` | — | x264 quality (lower = better) | `22` |
+
+```bash
+video podcast episode-01.mp3 episode-02.mp3 -o episode.mp4 --background loop.mp4
+video podcast interview.wav -o interview.mp4 -b loop.mp4 --no-remove-silence
 ```
 
 ### `video duration INPUT_FILE`
@@ -433,6 +456,7 @@ Local processing is the default. Add `--modal` to commands that support remote e
 | `extract-transcript` | yes | yes |
 | `burn-subtitles` | yes | yes |
 | `concat` | yes | yes |
+| `podcast` | yes | no |
 | `pipeline` | yes | yes |
 | `cut` | yes | no |
 | `duration` | yes | no |

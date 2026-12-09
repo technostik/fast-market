@@ -24,12 +24,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import yaml
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from common.core.paths import get_profiles_config_base
-from common.core.profile import resolve_profile
+from common import structlog
+from common.core.config import load_tool_config
+from common.core.paths import get_profiles_config_base, get_tool_config_path
+from common.core.profile import SHARED, resolve_profile
 from core.security import _assert_path_safe
 
 # Shared with short_publish on purpose: the intermediate filter, the default
@@ -48,16 +51,20 @@ from webux.short_publish.utils import (
     _load_publish_cfg,
 )
 
+logger = structlog.get_logger(__name__)
+
 router = APIRouter()
 
 # ADR 009 L2: any subprocess/agent command is capped. Media work is slower than
 # a plain CLI call, so the lab uses a 30 min ceiling instead of the 15 min default.
 _SPAWN_TIMEOUT_S = 1800
+# A podcast renders a full-length background video, which can take much longer.
+_PODCAST_TIMEOUT_S = 7200
 
-# Audio-only inputs are listed on purpose (the user asked for Ogg Vorbis), but
-# they cannot go through `video remove-silence` (MoviePy opens a VideoFileClip).
-AUDIO_EXTENSIONS = {".ogg"}
-AUDIO_SUFFIXES = AUDIO_EXTENSIONS | {".mp3", ".wav", ".m4a", ".flac", ".aac", ".opus"}
+# Audio inputs are all listed: Video Lab merges them and builds podcasts from
+# them. `video remove-silence` still cannot run on audio-only files.
+AUDIO_EXTENSIONS = {".ogg", ".mp3", ".wav", ".m4a", ".flac", ".aac", ".opus"}
+AUDIO_SUFFIXES = AUDIO_EXTENSIONS
 
 STEP_SILENCE = STEP_NAMES.index("Remove silence")      # 0
 STEP_TRANSCRIPT = STEP_NAMES.index("Extract transcript")  # 1
@@ -69,7 +76,17 @@ _MIME = {
     ".webm": "video/webm",
     ".m4v": "video/x-m4v",
     ".ogg": "audio/ogg",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".opus": "audio/opus",
 }
+
+# Common to every profile, stored in profiles/_shared/webux/config.yaml.
+DEFAULT_BACKGROUND_PATH = "~/Vidéos/Background"
+_BACKGROUND_CONFIG_KEY = "video_lab"
 
 
 def _video() -> str:
@@ -166,6 +183,75 @@ def _validate_source(source: str, profile: str | None = None) -> Path:
     return p
 
 
+# ── Background videos (common config, shared by every profile) ───────────────
+
+
+def _webux_shared_config_path() -> Path:
+    """``profiles/_shared/webux/config.yaml`` — the profile-independent config."""
+    return get_tool_config_path("webux", profile=SHARED)
+
+
+def _load_webux_shared_config() -> dict:
+    path = _webux_shared_config_path()
+    if not path.exists():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception as exc:  # noqa: BLE001 - a broken shared config must not break the tab
+        logger.warning(
+            "video_lab_shared_config_unreadable", path=str(path), error=str(exc)
+        )
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_webux_shared_config(config: dict) -> None:
+    path = _webux_shared_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        yaml.dump(config, default_flow_style=False, sort_keys=False),
+        encoding="utf-8",
+    )
+
+
+def _background_path() -> str:
+    """Effective background folder: common webux config, then the default."""
+    try:
+        cfg = load_tool_config("webux") or {}
+        section = cfg.get(_BACKGROUND_CONFIG_KEY)
+        if isinstance(section, dict) and section.get("background_path"):
+            return str(section["background_path"])
+    except Exception as exc:  # noqa: BLE001 - fall back to the default folder
+        logger.warning("video_lab_background_config_unreadable", error=str(exc))
+    return DEFAULT_BACKGROUND_PATH
+
+
+def _background_root() -> Path:
+    return Path(_background_path()).expanduser().resolve()
+
+
+def _validate_background(source: str) -> Path:
+    p = Path(source).expanduser().resolve()
+    if not p.is_file():
+        raise HTTPException(status_code=400, detail=f"Background video not found: {p}")
+    _assert_path_safe(p, [_background_root()])
+    if p.suffix.lower() in AUDIO_SUFFIXES:
+        raise HTTPException(
+            status_code=400,
+            detail="Background must be a video file, not audio",
+        )
+    return p
+
+
+def _background_extensions(profile: str | None = None) -> set[str]:
+    # Backgrounds are read-only source material: accept the usual containers
+    # even when the profile only publishes mp4/mkv.
+    return (
+        (_allowed_extensions(_load_publish_cfg(profile)) - AUDIO_SUFFIXES)
+        | {".mp4", ".mkv", ".mov", ".webm", ".m4v"}
+    )
+
+
 # ── Job model ────────────────────────────────────────────────────────────────
 
 
@@ -208,6 +294,13 @@ class LabJob:
     end_time: float | None = None
     source_duration: float | None = None
     silenced_duration: float | None = None
+    # "lab" (silence/subtitles), "merge" (stream-copy concat), "podcast"
+    # (audio merge + silence removal + background loop). Merge/podcast jobs run
+    # one CLI command and never touch the shared short_publish meta log.
+    kind: str = "lab"
+    sources: list[str] = field(default_factory=list)
+    background: str = ""
+    output: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         now = time.time()
@@ -216,6 +309,10 @@ class LabJob:
             "source": self.source,
             "status": self.status,
             "error": self.error,
+            "kind": self.kind,
+            "sources": self.sources,
+            "background": self.background,
+            "output": self.output,
             "profile": self.profile,
             "language": self.language,
             "model": self.model,
@@ -258,8 +355,9 @@ _jobs: dict[str, LabJob] = {}
 def _is_busy() -> bool:
     """Cheap, side-effect-free busy probe for ``GET /api/system/busy``.
 
-    One lab job at a time: two runs would race on ``FASTMARKET_PROFILE`` and on
-    the shared ``<stem>-meta.json``.
+    One lab operation at a time (silence/transcripts, merge or podcast): two
+    runs would race on ``FASTMARKET_PROFILE`` and on the shared
+    ``<stem>-meta.json``.
     """
     return any(job.status == "running" for job in _jobs.values())
 
@@ -348,8 +446,11 @@ def _tail(text: str, limit: int = 1200) -> str:
     return text[-limit:] if len(text) > limit else text
 
 
-async def _run_step(job: LabJob, step: LabStep, cmd: list[str]) -> int:
+async def _run_step(
+    job: LabJob, step: LabStep, cmd: list[str], timeout: int | None = None
+) -> int:
     """Run one CLI command, streaming both streams into the step output."""
+    limit = timeout or _SPAWN_TIMEOUT_S
     step.start_time = time.time()
     step.status = "running"
     try:
@@ -376,12 +477,12 @@ async def _run_step(job: LabJob, step: LabStep, cmd: list[str]) -> int:
     try:
         await asyncio.wait_for(
             asyncio.gather(_stream(proc.stdout, ""), _stream(proc.stderr, "[err] "), proc.wait()),
-            timeout=_SPAWN_TIMEOUT_S,
+            timeout=limit,
         )
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
-        step.output += f"\n[error] killed after {_SPAWN_TIMEOUT_S}s"
+        step.output += f"\n[error] killed after {limit}s"
         return 124
     return proc.returncode or 0
 
@@ -428,12 +529,41 @@ async def _run_job(job: LabJob) -> None:
             pass
 
 
+async def _run_command_job(
+    job: LabJob, cmd: list[str], out_path: Path, timeout: int
+) -> None:
+    """Run one CLI command for a merge/podcast job.
+
+    These jobs produce a brand-new source file: they deliberately never call
+    ``_write_meta``. A meta log here would mark ``do_remove_silence`` on a file
+    short_publish has never processed, and hide the output from the file lists.
+    """
+    step = job.steps[0]
+    try:
+        rc = await _run_step(job, step, cmd, timeout=timeout)
+        await _finish_step(step, rc, [out_path])
+        job.status = "done"
+    except Exception as exc:  # noqa: BLE001 - surfaced in the UI
+        job.status = "error"
+        job.error = f"{type(exc).__name__}: {exc}"
+        if step.status == "running":
+            step.status = "error"
+            step.end_time = time.time()
+            step.output = (step.output + f"\n[error] {job.error}").strip()
+    finally:
+        job.end_time = time.time()
+        try:
+            if out_path.exists():
+                job.duration_seconds = await _get_video_duration_cli(str(out_path))
+        except Exception:
+            pass
+
+
 async def _run_job_core(job: LabJob) -> None:
     source = Path(job.source)
     current = str(source)
     job.final_file = current
     step_index = 0
-
     # Capture source duration before any processing
     job.source_duration = await _get_video_duration_cli(current)
 
@@ -577,7 +707,33 @@ async def get_config(profile: str | None = Query(default=None)):
         "model": pub.get("model", "medium"),
         "transcript_mode": pub.get("transcript_mode", "normal"),
         "silence_defaults": await _effective_silence_defaults(profile),
+        "background_path": _background_path(),
+        "background_root": str(_background_root()),
     }
+
+
+class ConfigRequest(BaseModel):
+    background_path: str = DEFAULT_BACKGROUND_PATH
+
+
+@router.post("/config")
+async def save_config(req: ConfigRequest):
+    """Persist the background folder in the _shared (all-profile) config.
+
+    Only ``video_lab.background_path`` is touched, so profile themes and every
+    other webux setting written to that file are preserved.
+    """
+    value = (req.background_path or "").strip() or DEFAULT_BACKGROUND_PATH
+    config = _load_webux_shared_config()
+    section = config.get(_BACKGROUND_CONFIG_KEY)
+    section = dict(section) if isinstance(section, dict) else {}
+    section["background_path"] = value
+    config[_BACKGROUND_CONFIG_KEY] = section
+    try:
+        _save_webux_shared_config(config)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save config: {exc}") from exc
+    return {"ok": True, "background_path": value, "background_root": str(Path(value).expanduser().resolve())}
 
 
 def _meta_summary(meta: dict) -> dict[str, Any]:
@@ -653,6 +809,43 @@ async def list_files(
     return {"files": files, "source_path": str(directory)}
 
 
+@router.get("/list-backgrounds")
+async def list_backgrounds(profile: str | None = Query(default=None)):
+    """List silent background videos from the shared background folder."""
+    if not profile:
+        profile = resolve_profile()
+    root = _background_root()
+    if not root.is_dir():
+        return {
+            "files": [],
+            "source_path": str(root),
+            "error": f"Background folder not found: {root}",
+        }
+    exts = _background_extensions(profile)
+    entries = []
+    for file in root.iterdir():
+        if not file.is_file() or file.suffix.lower() not in exts:
+            continue
+        try:
+            resolved = file.resolve()
+            resolved.relative_to(root)
+        except (OSError, ValueError):
+            continue  # symlink escaping the background root
+        entries.append(file)
+    entries.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    files = [
+        {
+            "name": file.name,
+            "path": str(file),
+            "mtime": file.stat().st_mtime,
+            "duration": await _get_video_duration_cli(str(file)),
+            "kind": "video",
+        }
+        for file in entries
+    ]
+    return {"files": files, "source_path": str(root)}
+
+
 @router.get("/meta")
 async def get_meta(file: str = Query(...), profile: str | None = Query(default=None)):
     if not profile:
@@ -669,11 +862,16 @@ async def get_meta(file: str = Query(...), profile: str | None = Query(default=N
 
 
 @router.get("/preview")
-async def preview(file: str = Query(...), profile: str | None = Query(default=None)):
+async def preview(
+    file: str = Query(...),
+    scope: str = Query(default="source"),
+    profile: str | None = Query(default=None),
+):
     if not profile:
         profile = resolve_profile()
     path = Path(file).expanduser().resolve()
-    _assert_path_safe(path, [_source_root(profile)])
+    roots = [_background_root()] if scope == "background" else [_source_root(profile)]
+    _assert_path_safe(path, roots)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     mime = _MIME.get(path.suffix.lower(), "application/octet-stream")
@@ -804,3 +1002,168 @@ async def status(job_id: str):
             "operations": [],
         }
     return job.to_dict()
+
+
+# ── API: merge + podcast ────────────────────────────────────────────────────
+
+
+class MergeRequest(BaseModel):
+    sources: list[str]
+    output: str = ""
+    profile: str = ""
+
+
+class PodcastRequest(BaseModel):
+    sources: list[str]
+    background: str
+    output: str = ""
+    do_remove_silence: bool = True
+    threshold: float | None = None
+    min_silence_duration: float | None = None
+    profile: str = ""
+
+
+def _validate_clip_list(
+    sources: list[str],
+    profile: str,
+    *,
+    expect: str | None = None,
+    min_count: int = 2,
+) -> list[Path]:
+    """Validate an ordered clip list: inside the source root, same kind/format."""
+    if len(sources) < min_count:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Select at least {min_count} file(s) for this operation",
+        )
+    resolved: list[Path] = []
+    seen: set[str] = set()
+    for raw in sources:
+        path = _validate_source(raw, profile)
+        key = str(path)
+        if key in seen:
+            raise HTTPException(status_code=400, detail=f"Duplicate file: {path.name}")
+        seen.add(key)
+        resolved.append(path)
+
+    kinds = {_is_audio(path) for path in resolved}
+    if len(kinds) > 1:
+        raise HTTPException(
+            status_code=400, detail="Do not mix audio and video files in one run"
+        )
+    is_audio = kinds.pop()
+    if expect == "audio" and not is_audio:
+        raise HTTPException(status_code=400, detail="Podcasts take audio files only")
+    if expect == "video" and is_audio:
+        raise HTTPException(status_code=400, detail="Expected video files")
+
+    suffixes = {path.suffix.lower() for path in resolved}
+    if len(suffixes) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="All clips in a run must share one format, got "
+                   + ", ".join(sorted(suffixes)),
+        )
+    return resolved
+
+
+def _resolve_output(
+    root: Path, name: str, default_stem: str, suffix: str
+) -> Path:
+    """Resolve a user-typed output name to a free file inside the source root."""
+    raw = (name or "").strip()
+    if raw:
+        candidate = Path(raw)
+        if candidate.name != raw or raw in (".", ".."):
+            raise HTTPException(
+                status_code=400,
+                detail="Output name must be a file name, not a path",
+            )
+        stem = candidate.stem if candidate.suffix else candidate.name
+    else:
+        stem = default_stem
+    stem = stem.strip() or default_stem
+
+    path = root / f"{stem}{suffix}"
+    counter = 2
+    while path.exists():
+        path = root / f"{stem} ({counter}){suffix}"
+        counter += 1
+    _assert_path_safe(path, [root])
+    return path
+
+
+@router.post("/merge")
+async def merge(req: MergeRequest):
+    profile = req.profile or resolve_profile()
+    if _is_busy():
+        raise HTTPException(status_code=409, detail="A Video Lab job is already running")
+    clips = _validate_clip_list(req.sources, profile)
+    root = _source_root(profile)
+    first = clips[0]
+    out = _resolve_output(root, req.output, f"{first.stem}_merged", first.suffix.lower())
+
+    pub = _load_publish_cfg(profile)
+    job = LabJob(
+        job_id=str(uuid.uuid4()),
+        source=str(first),
+        profile=profile,
+        language=str(pub.get("language", "fr")),
+        model=str(pub.get("model", "medium")),
+        kind="merge",
+        sources=[str(path) for path in clips],
+        output=str(out),
+        steps=[LabStep(f"Merge {len(clips)} clips (stream copy)")],
+        operations=["merge"],
+    )
+    job.files["merge"] = str(out)
+    _jobs[job.job_id] = job
+    cmd = [_video(), "concat", "--copy", "-o", str(out), *[str(path) for path in clips]]
+    asyncio.create_task(
+        _run_command_job(job, cmd, out, timeout=_SPAWN_TIMEOUT_S)
+    )
+    return {"job_id": job.job_id, "output": str(out)}
+
+
+@router.post("/podcast")
+async def podcast(req: PodcastRequest):
+    profile = req.profile or resolve_profile()
+    if _is_busy():
+        raise HTTPException(status_code=409, detail="A Video Lab job is already running")
+    clips = _validate_clip_list(req.sources, profile, expect="audio", min_count=1)
+    background = _validate_background(req.background)
+    root = _source_root(profile)
+    out = _resolve_output(root, req.output, f"{clips[0].stem}_podcast", ".mp4")
+
+    cmd = [_video(), "podcast", "-o", str(out), "--background", str(background)]
+    if not req.do_remove_silence:
+        cmd.append("--no-remove-silence")
+    if req.threshold is not None:
+        cmd += ["--threshold", f"{req.threshold:g}"]
+    if req.min_silence_duration is not None:
+        cmd += ["--min-silence-duration", f"{req.min_silence_duration:g}"]
+    cmd += [str(path) for path in clips]
+
+    pub = _load_publish_cfg(profile)
+    job = LabJob(
+        job_id=str(uuid.uuid4()),
+        source=str(clips[0]),
+        profile=profile,
+        language=str(pub.get("language", "fr")),
+        model=str(pub.get("model", "medium")),
+        kind="podcast",
+        sources=[str(path) for path in clips],
+        background=str(background),
+        output=str(out),
+        do_remove_silence=req.do_remove_silence,
+        silence_threshold=req.threshold,
+        silence_min_duration=req.min_silence_duration,
+        steps=[LabStep("Build podcast (merge → silence → background)")],
+        operations=["podcast"],
+    )
+    job.files["podcast"] = str(out)
+    _jobs[job.job_id] = job
+    asyncio.create_task(
+        _run_command_job(job, cmd, out, timeout=_PODCAST_TIMEOUT_S)
+    )
+    return {"job_id": job.job_id, "output": str(out)}

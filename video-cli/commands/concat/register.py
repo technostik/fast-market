@@ -1,11 +1,46 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 import click
 
 from commands.base import CommandManifest
+
+
+def concat_streams_copy(input_files: list[str], output_file: str) -> str:
+    """Concatenate media with the ffmpeg concat demuxer, without re-encoding.
+
+    Every input must share codec and stream parameters (same encoding,
+    resolution and container); ffmpeg fails loudly otherwise. Works for
+    video-only, audio-only, and muxed files alike.
+    """
+    fd, list_path = tempfile.mkstemp(prefix="concat-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for path in input_files:
+                # ffmpeg concat files use single quotes around paths; a quote
+                # inside the path is escaped by closing/reopening the quote.
+                escaped = str(Path(path).resolve()).replace("'", "'\\''")
+                fh.write(f"file '{escaped}'\n")
+
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", list_path,
+                "-c", "copy", output_file,
+            ],
+            check=True,
+        )
+    finally:
+        try:
+            os.unlink(list_path)
+        except FileNotFoundError:
+            pass
+
+    return output_file
 
 
 def concat_videos_simple(input_files: list[str], output_file: str) -> str:
@@ -46,18 +81,25 @@ def register(plugin_manifests: dict) -> CommandManifest:
     @click.command("concat")
     @click.argument("input_files", nargs=-1, type=click.Path(exists=True), required=True)
     @click.option("--output", "-o", type=click.Path(), required=True, help="Output file path")
+    @click.option("--copy/--reencode", "copy_streams", default=False, show_default=True,
+                  help="Stream-copy with the ffmpeg concat demuxer (inputs must share codec/container).")
     @click.option("--modal/--local", default=False, show_default=True, help="Run this step on Modal instead of locally.")
-    def concat_cmd(input_files: tuple[str, ...], output: str, modal: bool):
-        """Concatenate 2+ videos into one (hard cut, no transition)."""
+    def concat_cmd(input_files: tuple[str, ...], output: str, copy_streams: bool, modal: bool):
+        """Concatenate 2+ media files into one (hard cut, no transition)."""
         if len(input_files) < 2:
-            raise click.UsageError("concat requires at least 2 input videos")
+            raise click.UsageError("concat requires at least 2 input files")
+        if copy_streams and modal:
+            raise click.UsageError("--copy is local-only and cannot be combined with --modal")
         output_path = Path(output).resolve()
         input_paths = [Path(f).resolve() for f in input_files]
 
-        click.echo(f"Concatenating {len(input_paths)} videos...", err=True)
+        mode = "stream copy" if copy_streams else "re-encode"
+        click.echo(f"Concatenating {len(input_paths)} files ({mode})...", err=True)
         if modal:
             from commands.remote import run_remote_concat_videos
             run_remote_concat_videos(input_paths, output_path)
+        elif copy_streams:
+            concat_streams_copy([str(p) for p in input_paths], str(output_path))
         else:
             concat_videos_simple([str(p) for p in input_paths], str(output_path))
         click.echo(str(output_path))

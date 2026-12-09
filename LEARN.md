@@ -71,3 +71,11 @@
 - Legacy pool files have no `subtitle_position`; they must load as `middle` so a restart does not move already-queued subtitles.
 - Validate at the API boundary (`models.normalize_subtitle_position` → HTTP 400), not in the pipeline: an invalid value would otherwise reach ffmpeg inside a background task where nobody sees the error.
 - The run-form select is intentionally outside the persisted `localStorage` UI state and is reset in `onFileSelected()`: "middle by default for every new video" is a product rule, not a remembered preference.
+
+## 2026-12-09 — Video Lab merge and podcast
+
+- Lossless merge is the ffmpeg concat demuxer, not MoviePy: a temp list of absolute paths (`'` escaped as `'\''`), `-f concat -safe 0 -i list -c copy`. It works for audio too and costs seconds, but every clip in one run must share codec/container. `video concat --copy` is opt-in; the default stays the re-encoding MoviePy path.
+- A podcast is the same chain in one command: concat audio with `-c copy` (all inputs in a run share a format), remove silence with the existing `detect_silence_segments_simple` + `plan_kept_ranges` helpers on a decoded mono PCM buffer, then `-stream_loop -1` the background under the audio with `-shortest`. Re-encode the background to H.264/AAC; do not stream-copy an arbitrary background codec, and drop its audio.
+- Do not write `<stem>-meta.json` for merge/podcast outputs: they are new publishable sources, and a marker like step 0/1 would make short_publish's Resume skip work or hide the file from the pickers. Job history is the lab's in-memory `_jobs` only.
+- The background folder lives in `profiles/_shared/webux/config.yaml` (`video_lab.background_path`). Read with the layered `load_tool_config("webux")`, write only that one key to the `_shared` file so per-profile themes and publish settings survive. Path-check the folder listing against the background root, not the source root.
+- Test async FastAPI jobs (the lab's `/merge`, `/podcast`) with a real uvicorn server, not `TestClient`: `asyncio.create_task` work does not advance between TestClient requests, so the job looks stuck.

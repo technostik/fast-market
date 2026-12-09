@@ -42,7 +42,8 @@ commands/<command>/register.py
 | `commands/burn_subtitles/` | ffmpeg ASS subtitle burn-in |
 | `commands/cut/` | Timestamp parsing and stream-copy trimming |
 | `commands/short_extractor/` | 16:9 to 9:16 clip extraction (`stack`, `crop`, or `fit-blur` layout), single range or JSON segment list, H.264/AAC output |
-| `commands/concat/` | MoviePy concatenation with H.264/AAC output |
+| `commands/concat/` | MoviePy concatenation with H.264/AAC output, or ffmpeg stream copy |
+| `commands/podcast/` | Audio merge, silence removal, and a looped background video in one command |
 | `commands/duration/` | `ffprobe` duration reporting |
 | `commands/assemble/` | Still-image and audio Ken Burns rendering |
 | `commands/generate/` | fal.ai cloud text/image-to-video (`register.py`, `fal.py` queue client, `models.py` catalog + discovery) |
@@ -72,6 +73,7 @@ commands/<command>/register.py
 | `extract-transcript` | `commands/extract_transcript/register.py` | `remote_extract_transcript` (ass/srt/txt only; `-f json` and multi-format runs are local-only) |
 | `burn-subtitles` | `commands/burn_subtitles/register.py` | `remote_burn_subtitles` |
 | `concat` | `commands/concat/register.py` | `remote_concat_videos` |
+| `podcast` | `commands/podcast/register.py` | none (local only) |
 | `pipeline` | `commands/pipeline/register.py` | `run_media_pipeline` |
 | `cut` | `commands/cut/register.py` | none |
 | `short-extractor` | `commands/short_extractor/register.py` | none |
@@ -147,6 +149,8 @@ commands/<command>/register.py
 - **Transcript-aware silence removal is local-only by design:** `--use-transcript`/`--dry-run` (and `extract-transcript -f json` or any multi-format `-f a,b`) never reach Modal; combining them with `--modal` fails with a clear error. Keep new pause logic in `commands/remove_silence/transcript.py` (no media imports) so it stays unit-testable.
 - **Chrome WebM has no container duration:** MediaRecorder writes `Duration: N/A`. MoviePy's `ffmpeg -i` parser raises `OSError` on that header. `commands/media_open.py` (and the Modal copy `_open_video_clip`) takes the duration from packet timestamps. Do not open those files with a bare `VideoFileClip`.
 - **Stream-copy cuts:** `cut` avoids re-encoding, so keyframes and timestamps can make an arbitrary cut point imprecise.
+- **`concat --copy` assumes identical media:** the ffmpeg concat demuxer decodes no stream, so every input must share codec, resolution and container. It works for audio-only files too, and `--copy --modal` is rejected because the Modal path re-encodes.
+- **`podcast` is local-only and same-format per run:** audio inputs are stream-copied before trimming, so one run cannot mix mp3 with wav (the CLI fails with a clear error). Different runs may use different formats because the podcast pipeline re-encodes once for the final MP4. Silence removal reuses `detect_silence_segments_simple` + `plan_kept_ranges`; a fully silent input raises `SilentVideoError`. The background is always re-encoded to H.264/AAC at its native resolution and looped with `-stream_loop -1 -shortest`, and all temporary files live in a `.podcast-*` folder next to the output that is removed in a `finally`.
 - **`burn-subtitles` placement is not a `force_style`:** this ffmpeg/libass build (8.0.1, libass 0.17.4) does not interpret the `force_style` `Alignment` field like the ASS style field (`force_style` 10 renders middle-center, 5 renders top-left) and mirrors inline `{\anN}` overrides, so `--position` rewrites the `Alignment` field of the ASS style line on a temporary copy instead. The style value 10 written by `extract-transcript` renders top-left, so the default `--position middle` (5) is what reproduces the historical middle-centered burn. Keep `POSITIONS` and `DEFAULT_POSITION` in `commands/burn_subtitles/register.py` and the copy in `modal_client/remote_steps.py` in sync.
 - **`short-extractor` always outputs 9:16:** `--layout stack` crops the left/right edges and stacks them vertically, keeping the full frame; `--layout crop` zooms and center-crops, so it discards everything outside the 9:16 window; `--layout fit-blur` keeps the full frame centered over a blurred copy of itself on a fixed 1080x1920 canvas. `--zoom`/`--center-x`/`--center-y` are rejected outside `crop`, and `--fg-zoom`/`--bg-blur`/`--bg-brightness` outside `fit-blur`.
 - **`fit-blur` is the only ffmpeg-backed layout:** MoviePy 2 has no Gaussian-blur effect, so the background blur, dimming, and compositing run through an ffmpeg `filter_complex` graph. Keep its option ranges (`--bg-blur` 0–1024, `--bg-brightness` in `(0, 2]`) in sync with what the `gblur` and `colorchannelmixer` filters accept. `--bg-brightness` is multiplicative (1.0 = unchanged), and the foreground is centered, so it is cut equally at both edges.
@@ -179,6 +183,8 @@ The suite covers:
 - Subtitle placement (`--position` style rewrite and rendered glyph position) in `tests/test_burn_subtitles_position.py` (requires `ffmpeg` and `ffprobe`).
 - 9:16 stack/crop/fit-blur geometry, segment JSON parsing and naming, range validation, end clamping, and CLI option validation in `tests/test_short_extractor.py` (requires `ffmpeg` and `ffprobe`).
 - `ffprobe` duration success and failure handling in `tests/test_duration.py`.
+- `concat --copy` list construction, ordering, quote escaping, cleanup, and Modal rejection in `tests/test_concat_copy.py`.
+- Podcast silence removal, background looping, same-format validation, and temp cleanup in `tests/test_podcast.py` (requires `ffmpeg` and `ffprobe`).
 - fal.ai generate resolution, quota fallback, payload building, and output handling in `tests/test_generate_fal.py` (network-free via monkeypatched client).
 - SadTalker command construction, output discovery, and setup helpers in `tests/test_lipsync.py` (no GPU/network; subprocess mocked).
 - ASS generation, silence removal, and subtitle-burn regressions in `tests/test_publish_regression.py`.

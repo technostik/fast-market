@@ -473,3 +473,331 @@ def test_start_rejects_unknown_transcript_engine(tmp_path, monkeypatch):
     })
     assert res.status_code == 400
     assert "engine" in res.json()["detail"].lower()
+
+
+# ── merge ───────────────────────────────────────────────────────────────────
+
+
+def _run_endpoint(coro_factory):
+    """Run an endpoint coroutine and wait for its background job to finish."""
+    async def runner():
+        plugin._jobs.clear()
+        response = await coro_factory()
+        for _ in range(200):
+            if not any(job.status == "running" for job in plugin._jobs.values()):
+                break
+            await asyncio.sleep(0.01)
+        return response
+
+    return asyncio.run(runner())
+
+
+def _install_command_runner(monkeypatch, calls: list[list[str]]):
+    async def fake_run_step(job, step, cmd, timeout=None):
+        calls.append(list(cmd))
+        Path(cmd[cmd.index("-o") + 1]).write_text("out")
+        return 0
+
+    monkeypatch.setattr(plugin, "_run_step", fake_run_step)
+
+
+def test_merge_runs_stream_copy_in_the_chosen_order(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    first = root / "a.mp4"
+    second = root / "b.mp4"
+    first.write_text("x")
+    second.write_text("x")
+    _patch_common(monkeypatch, root)
+    calls: list[list[str]] = []
+    _install_command_runner(monkeypatch, calls)
+
+    response = _run_endpoint(lambda: plugin.merge(plugin.MergeRequest(
+        sources=[str(second), str(first)], profile="test",
+    )))
+
+    assert response["output"].endswith("b_merged.mp4")
+    cmd = calls[0]
+    assert cmd[1:4] == ["concat", "--copy", "-o"]
+    assert cmd[5:] == [str(second.resolve()), str(first.resolve())]
+    job = plugin._jobs[response["job_id"]]
+    assert job.kind == "merge"
+    assert job.status == "done"
+    assert job.files["merge"] == response["output"]
+
+
+def test_merge_requires_two_clips(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    clip = root / "a.mp4"
+    clip.write_text("x")
+    _patch_common(monkeypatch, root)
+    res = _client().post("/api/video_lab/merge", json={"sources": [str(clip)]})
+    assert res.status_code == 400
+
+
+def test_merge_rejects_duplicates(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    clip = root / "a.mp4"
+    clip.write_text("x")
+    _patch_common(monkeypatch, root)
+    res = _client().post("/api/video_lab/merge", json={
+        "sources": [str(clip), str(clip)],
+    })
+    assert res.status_code == 400
+    assert "duplicate" in res.json()["detail"].lower()
+
+
+def test_merge_rejects_mixed_audio_and_video(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.mp4").write_text("x")
+    (root / "b.ogg").write_text("x")
+    _patch_common(monkeypatch, root)
+    res = _client().post("/api/video_lab/merge", json={
+        "sources": [str(root / "a.mp4"), str(root / "b.ogg")],
+    })
+    assert res.status_code == 400
+    assert "mix" in res.json()["detail"].lower()
+
+
+def test_merge_rejects_mixed_containers(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.mp4").write_text("x")
+    (root / "b.mkv").write_text("x")
+    _patch_common(monkeypatch, root)
+    res = _client().post("/api/video_lab/merge", json={
+        "sources": [str(root / "a.mp4"), str(root / "b.mkv")],
+    })
+    assert res.status_code == 400
+    assert "one format" in res.json()["detail"]
+
+
+def test_merge_output_collision_gets_a_suffix(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    first = root / "a.mp4"
+    second = root / "b.mp4"
+    first.write_text("x")
+    second.write_text("x")
+    (root / "b_merged.mp4").write_text("existing")
+    _patch_common(monkeypatch, root)
+    calls: list[list[str]] = []
+    _install_command_runner(monkeypatch, calls)
+
+    response = _run_endpoint(lambda: plugin.merge(plugin.MergeRequest(
+        sources=[str(second), str(first)], profile="test",
+    )))
+    assert response["output"].endswith("b_merged (2).mp4")
+
+
+def test_merge_output_cannot_escape_the_source_root(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.mp4").write_text("x")
+    (root / "b.mp4").write_text("x")
+    _patch_common(monkeypatch, root)
+    res = _client().post("/api/video_lab/merge", json={
+        "sources": [str(root / "a.mp4"), str(root / "b.mp4")],
+        "output": "../evil",
+    })
+    assert res.status_code == 400
+
+
+def test_merge_rejects_when_busy(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.mp4").write_text("x")
+    (root / "b.mp4").write_text("x")
+    _patch_common(monkeypatch, root)
+    job = plugin.LabJob(
+        job_id="busy", source=str(root / "a.mp4"), profile="test",
+        language="fr", model="medium",
+    )
+    monkeypatch.setattr(plugin, "_jobs", {"busy": job})
+    res = _client().post("/api/video_lab/merge", json={
+        "sources": [str(root / "a.mp4"), str(root / "b.mp4")],
+    })
+    assert res.status_code == 409
+
+
+# ── podcast + backgrounds ───────────────────────────────────────────────────
+
+
+def _background_root(tmp_path: Path) -> Path:
+    root = tmp_path / "background"
+    root.mkdir()
+    (root / "loop.mp4").write_text("x")
+    return root
+
+
+def test_podcast_builds_the_full_command(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    background_root = _background_root(tmp_path)
+    background = background_root / "loop.mp4"
+    first = root / "a.ogg"
+    second = root / "b.ogg"
+    first.write_text("x")
+    second.write_text("x")
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_root", lambda: background_root)
+    monkeypatch.setattr(plugin, "_background_path", lambda: str(background_root))
+    calls: list[list[str]] = []
+    _install_command_runner(monkeypatch, calls)
+
+    response = _run_endpoint(lambda: plugin.podcast(plugin.PodcastRequest(
+        sources=[str(first), str(second)],
+        background=str(background),
+        threshold=-30,
+        min_silence_duration=120,
+        do_remove_silence=True,
+        profile="test",
+    )))
+
+    assert response["output"].endswith("a_podcast.mp4")
+    cmd = calls[0]
+    assert "podcast" in cmd
+    assert cmd[cmd.index("--background") + 1] == str(background.resolve())
+    assert cmd[cmd.index("--threshold") + 1] == "-30"
+    assert cmd[cmd.index("--min-silence-duration") + 1] == "120"
+    assert "--no-remove-silence" not in cmd
+    assert cmd[-2:] == [str(first.resolve()), str(second.resolve())]
+    job = plugin._jobs[response["job_id"]]
+    assert job.kind == "podcast"
+    assert job.files["podcast"] == response["output"]
+
+
+def test_podcast_can_skip_silence_removal(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    background_root = _background_root(tmp_path)
+    audio = root / "a.ogg"
+    audio.write_text("x")
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_root", lambda: background_root)
+    calls: list[list[str]] = []
+    _install_command_runner(monkeypatch, calls)
+
+    _run_endpoint(lambda: plugin.podcast(plugin.PodcastRequest(
+        sources=[str(audio)],
+        background=str(background_root / "loop.mp4"),
+        do_remove_silence=False,
+        profile="test",
+    )))
+    assert "--no-remove-silence" in calls[0]
+
+
+def test_podcast_rejects_video_sources(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    background_root = _background_root(tmp_path)
+    (root / "a.mp4").write_text("x")
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_root", lambda: background_root)
+    res = _client().post("/api/video_lab/podcast", json={
+        "sources": [str(root / "a.mp4")],
+        "background": str(background_root / "loop.mp4"),
+    })
+    assert res.status_code == 400
+    assert "audio" in res.json()["detail"].lower()
+
+
+def test_podcast_rejects_background_outside_its_root(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.ogg").write_text("x")
+    outside = tmp_path / "outside.mp4"
+    outside.write_text("x")
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_root", lambda: _background_root(tmp_path))
+    res = _client().post("/api/video_lab/podcast", json={
+        "sources": [str(root / "a.ogg")],
+        "background": str(outside),
+    })
+    assert res.status_code == 403
+
+
+def test_list_backgrounds_only_lists_videos(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    background_root = _background_root(tmp_path)
+    (background_root / "voice.ogg").write_text("x")
+    outside = tmp_path / "outside.mp4"
+    outside.write_text("x")
+    (background_root / "escape.mp4").symlink_to(outside)
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_root", lambda: background_root)
+    monkeypatch.setattr(plugin, "_background_path", lambda: str(background_root))
+
+    data = _client().get("/api/video_lab/list-backgrounds").json()
+    names = [item["name"] for item in data["files"]]
+    assert names == ["loop.mp4"]
+    assert data["source_path"] == str(background_root)
+
+
+def test_list_backgrounds_reports_a_missing_folder(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    missing = tmp_path / "nope"
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_root", lambda: missing)
+    monkeypatch.setattr(plugin, "_background_path", lambda: str(missing))
+
+    data = _client().get("/api/video_lab/list-backgrounds").json()
+    assert data["files"] == []
+    assert "not found" in data["error"]
+
+
+def test_preview_background_scope_is_path_checked(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    background_root = _background_root(tmp_path)
+    background = background_root / "loop.mp4"
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_root", lambda: background_root)
+
+    ok = _client().get("/api/video_lab/preview", params={
+        "file": str(background), "scope": "background",
+    })
+    assert ok.status_code == 200
+    denied = _client().get("/api/video_lab/preview", params={
+        "file": str(background), "scope": "source",
+    })
+    assert denied.status_code == 403
+
+
+def test_config_posts_the_background_path_to_the_shared_file(tmp_path, monkeypatch):
+    import yaml
+
+    root = tmp_path / "videos"
+    root.mkdir()
+    _patch_common(monkeypatch, root)
+    config_path = tmp_path / "webux" / "config.yaml"
+    config_path.parent.mkdir()
+    config_path.write_text(
+        "theme: {accent: '#fff'}\nvideo_lab: {other: 1}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(plugin, "_webux_shared_config_path", lambda: config_path)
+
+    res = _client().post("/api/video_lab/config", json={
+        "background_path": str(tmp_path / "background"),
+    })
+    assert res.status_code == 200
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert data["video_lab"]["background_path"] == str(tmp_path / "background")
+    assert data["video_lab"]["other"] == 1
+    assert data["theme"]["accent"] == "#fff"
+
+
+def test_config_exposes_the_background_path(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_background_path", lambda: "/tmp/backgrounds")
+    data = _client().get("/api/video_lab/config").json()
+    assert data["background_path"] == "/tmp/backgrounds"
+    assert data["background_root"] == "/tmp/backgrounds"
+

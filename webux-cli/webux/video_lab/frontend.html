@@ -60,6 +60,18 @@
     .pill { display:inline-block; font-size:11px; color:var(--text-dim); border:1px solid var(--border); border-radius:10px; padding:1px 7px; margin-left:6px; }
     .pill.ok { color:var(--success, #7c7); border-color:var(--success, #7c7); }
     .hidden { display:none !important; }
+    .config-toggle { cursor:pointer; color:var(--text-dim); font-size:12px; margin:0 0 8px; user-select:none; }
+    .config-panel { display:none; background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; padding:14px; margin-bottom:16px; }
+    .queue { display:flex; flex-direction:column; gap:4px; margin-top:8px; }
+    .qrow { display:flex; gap:8px; align-items:center; border:1px solid var(--border); border-radius:6px; padding:5px 8px; font-size:13px; background:var(--bg); }
+    .qrow .qidx { color:var(--text-dim); width:16px; text-align:right; flex-shrink:0; }
+    .qrow .qname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .qrow .qmeta { color:var(--text-dim); font-size:11px; flex-shrink:0; }
+    .qrow button { padding:2px 8px; font-size:12px; }
+    .statusLine { font-size:12px; }
+    .statusLine.err { color:var(--error, #f66); }
+    .statusLine.ok { color:var(--success, #7c7); }
+    select[multiple] { min-height:120px; }
   </style>
 </head>
 <body>
@@ -68,7 +80,7 @@
     <div class="row spread">
       <div>
         <div style="font-size:17px; font-weight:700;">🎬 Video Lab</div>
-        <div class="hint">Pick one file, tick the operations, press Start. Results and the meta log are written next to the source.</div>
+        <div class="hint">Pick one file and run silence/subtitle operations, merge clips, or build a podcast from audio with a looping background. Results are written next to the source.</div>
       </div>
       <div class="row">
         <label for="labProfile" style="white-space:nowrap;" title="Profile used for the source folder, language and Whisper model. Defaults to the toolbar profile.">Profile</label>
@@ -76,6 +88,18 @@
         <button type="button" id="reloadBtn" title="Reload the file list">🔄</button>
       </div>
     </div>
+  </div>
+
+  <div class="config-toggle" id="cfgToggle">⚙ Config (click to show)</div>
+  <div class="config-panel" id="cfgPanel">
+    <div class="row">
+      <label style="flex:1; min-width:240px;">Background video folder
+        <input type="text" id="cfgBackgroundPath" placeholder="~/Vidéos/Background">
+      </label>
+      <button type="button" id="cfgSave">Save</button>
+      <span id="cfgStatus" class="statusLine"></span>
+    </div>
+    <div class="hint">Shared by every profile. Used by “Podcast from audio” to pick a silent loop video.</div>
   </div>
 
   <div class="layout">
@@ -87,7 +111,7 @@
             <option value="">— loading —</option>
           </select>
         </div>
-        <div class="hint" id="sourceHint">Videos and Ogg Vorbis audio from the profile's source folder.</div>
+        <div class="hint" id="sourceHint">Videos and audio from the profile's source folder.</div>
         <div id="existingHint" class="hint hidden"></div>
 
         <div id="previewBox" class="preview-box">
@@ -194,6 +218,50 @@
       </div>
     </div>
   </div>
+
+  <div class="layout">
+    <div class="card">
+      <div style="font-size:15px; font-weight:600;">🔗 Merge clips</div>
+      <div class="hint">Concatenate video or audio clips in the order below. Streams are copied (no re-encode), so every clip must share codec, resolution and container.</div>
+      <div class="row" style="margin-top:10px;">
+        <select id="mergePick" multiple size="7" style="flex:1; min-width:200px;"></select>
+        <button type="button" id="mergeAdd">Add →</button>
+        <button type="button" id="mergeReverse" title="Reverse the clip order">⇅</button>
+      </div>
+      <div class="queue" id="mergeQueue"></div>
+      <div class="row" style="margin-top:10px;">
+        <input type="text" id="mergeOutput" placeholder="output name (extension added)" style="flex:1; min-width:150px;">
+        <button type="button" class="primary" id="mergeBtn">Merge</button>
+        <span id="mergeStatus" class="statusLine"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:15px; font-weight:600;">🎙 Podcast from audio</div>
+      <div class="hint">Merge audio clips, remove silence, then loop a silent background video underneath. The output is an MP4 at the background's resolution.</div>
+      <div class="row" style="margin-top:10px;">
+        <select id="podcastPick" multiple size="7" style="flex:1; min-width:200px;"></select>
+        <button type="button" id="podcastAdd">Add →</button>
+        <button type="button" id="podcastReverse" title="Reverse the clip order">⇅</button>
+      </div>
+      <div class="queue" id="podcastQueue"></div>
+      <div class="row" style="margin-top:10px;">
+        <select id="podcastBackground" style="flex:1; min-width:200px;"></select>
+        <button type="button" id="bgReload" title="Reload background videos">🔄</button>
+      </div>
+      <div class="checkrow" style="margin-top:8px;">
+        <input type="checkbox" id="podcastRemoveSilence" checked>
+        <label for="podcastRemoveSilence">Remove silence</label>
+      </div>
+      <div class="hint">Uses the threshold and min duration values from the Operations card.</div>
+      <div class="row" style="margin-top:10px;">
+        <input type="text" id="podcastOutput" placeholder="output name (extension added)" style="flex:1; min-width:150px;">
+        <button type="button" class="primary" id="podcastBtn">Build podcast</button>
+        <span id="podcastStatus" class="statusLine"></span>
+      </div>
+      <div class="hint" id="podcastHint"></div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -205,12 +273,16 @@ const LABELS = {
   transcript: 'ASS karaoke subtitles',
   transcript_txt: 'Plain transcript',
   transcript_json: 'JSON subtitles (word-level)',
+  merge: 'Merged file',
+  podcast: 'Podcast video',
 };
 
 let currentFile = null;
 let currentJob = null;
 let pollTimer = null;
 let running = false;
+let filesCache = [];
+const queues = { merge: [], podcast: [] };
 
 function currentProfile(){ return (window.fastmarketProfile && window.fastmarketProfile()) || ''; }
 function pageProfile(){
@@ -309,10 +381,12 @@ async function loadConfig(force){
     const def = cfg.silence_defaults?.min_silence_duration;
     if (def != null) mindur.value = def;
   }
+  const bgPath = document.getElementById('cfgBackgroundPath');
+  if (bgPath && (force || !bgPath.value)) bgPath.value = cfg.background_path || '';
   updateEngineUi();
   document.getElementById('sourceHint').textContent =
-    `Videos and Ogg Vorbis audio from ${cfg.video_source_path}` +
-    (cfg.video_extensions ? ` (${cfg.video_extensions} + ogg)` : '');
+    `Videos and audio from ${cfg.video_source_path}` +
+    (cfg.video_extensions ? ` (${cfg.video_extensions} + audio)` : '');
   saveUiState();
 }
 
@@ -334,14 +408,19 @@ async function loadFiles(){
   const r = await fetch(`${API}/list-files${qs}`).catch(() => null);
   if (!r || !r.ok){
     sel.innerHTML = '<option value="">— could not load files —</option>';
+    filesCache = [];
+    populatePickers();
     return;
   }
   const data = await r.json();
   if (data.error){
     sel.innerHTML = `<option value="">${esc(data.error)}</option>`;
+    filesCache = [];
+    populatePickers();
     return;
   }
   const files = data.files || [];
+  filesCache = files;
   sel.innerHTML = '<option value="">— select a file —</option>';
   for (const f of files){
     const opt = document.createElement('option');
@@ -357,6 +436,7 @@ async function loadFiles(){
   if (previous && files.some(f => f.path === previous)) sel.value = previous;
   else if (files.length) sel.value = files[0].path;
   onFileSelected();
+  populatePickers();
 }
 
 function selectedOption(){
@@ -424,12 +504,244 @@ async function loadExisting(path){
   }
 }
 
+// ── Merge / podcast builders ────────────────────────────────────────────────
+
+function fileByPath(path){
+  return filesCache.find(f => f.path === path) || null;
+}
+
+function populatePickers(){
+  const mergeSel = document.getElementById('mergePick');
+  const podcastSel = document.getElementById('podcastPick');
+  if (!mergeSel || !podcastSel) return;
+  mergeSel.innerHTML = '';
+  podcastSel.innerHTML = '';
+  for (const f of filesCache){
+    const duration = f.duration ? ' · ⏱ ' + fmtDuration(f.duration) : '';
+    const mergeOpt = document.createElement('option');
+    mergeOpt.value = f.path;
+    mergeOpt.textContent = `${f.kind === 'audio' ? '🎵 ' : ''}${f.name}${duration}`;
+    mergeSel.appendChild(mergeOpt);
+    if (f.kind === 'audio'){
+      podcastSel.appendChild(mergeOpt.cloneNode(true));
+    }
+  }
+  if (!filesCache.length){
+    mergeSel.innerHTML = '<option value="">— no files —</option>';
+    podcastSel.innerHTML = '<option value="">— no audio files —</option>';
+  }
+  updateActionButtons();
+}
+
+function addToQueue(kind){
+  if (running) return;
+  const sel = document.getElementById(kind + 'Pick');
+  const chosen = [...sel.selectedOptions]
+    .map(opt => fileByPath(opt.value))
+    .filter(Boolean);
+  if (!chosen.length) return;
+  for (const file of chosen){
+    if (!queues[kind].some(item => item.path === file.path)){
+      queues[kind].push({ path: file.path, name: file.name, duration: file.duration, kind: file.kind });
+    }
+  }
+  renderQueue(kind);
+  updateQueueDefaults(kind);
+}
+
+function moveQueueItem(kind, index, delta){
+  const items = queues[kind];
+  const target = index + delta;
+  if (target < 0 || target >= items.length) return;
+  [items[index], items[target]] = [items[target], items[index]];
+  renderQueue(kind);
+  updateQueueDefaults(kind);
+}
+
+function reverseQueue(kind){
+  if (running || queues[kind].length < 2) return;
+  queues[kind].reverse();
+  renderQueue(kind);
+  updateQueueDefaults(kind);
+}
+
+function renderQueue(kind){
+  const box = document.getElementById(kind + 'Queue');
+  if (!box) return;
+  const items = queues[kind];
+  if (!items.length){
+    box.innerHTML = '<div class="hint">No clips added yet.</div>';
+    updateActionButtons();
+    return;
+  }
+  const rows = items.map((file, index) => `
+    <div class="qrow">
+      <span class="qidx">${index + 1}</span>
+      <span class="qname" title="${esc(file.path)}">${esc(file.name)}</span>
+      <span class="qmeta">${fmtDuration(file.duration)}</span>
+      <button type="button" data-i="${index}" data-act="up" ${index === 0 ? 'disabled' : ''} title="Move up">↑</button>
+      <button type="button" data-i="${index}" data-act="down" ${index === items.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+      <button type="button" data-i="${index}" data-act="remove" title="Remove">✕</button>
+    </div>`).join('');
+  const total = items.reduce((sum, file) => sum + (file.duration || 0), 0);
+  box.innerHTML = rows + `<div class="hint">${items.length} clip(s)${total ? ' · total ' + fmtDuration(total) : ''}</div>`;
+  updateActionButtons();
+}
+
+function updateQueueDefaults(kind){
+  const input = document.getElementById(kind + 'Output');
+  const items = queues[kind];
+  if (!input || !items.length) return;
+  if (input.value && input.dataset.auto !== '1') return;
+  const stem = items[0].name.replace(/\.[^.]+$/, '');
+  input.value = kind === 'podcast' ? `${stem}_podcast` : `${stem}_merged`;
+  input.dataset.auto = '1';
+}
+
+function updateActionButtons(){
+  const mergeBtn = document.getElementById('mergeBtn');
+  const podcastBtn = document.getElementById('podcastBtn');
+  if (!mergeBtn || !podcastBtn) return;
+  const background = document.getElementById('podcastBackground');
+  mergeBtn.disabled = running || queues.merge.length < 2;
+  podcastBtn.disabled = running || queues.podcast.length < 1 || !(background && background.value);
+  const mergeReverse = document.getElementById('mergeReverse');
+  const podcastReverse = document.getElementById('podcastReverse');
+  if (mergeReverse) mergeReverse.disabled = running || queues.merge.length < 2;
+  if (podcastReverse) podcastReverse.disabled = running || queues.podcast.length < 2;
+}
+
+function setCardStatus(kind, text, cls){
+  const el = document.getElementById(kind + 'Status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'statusLine' + (cls ? ' ' + cls : '');
+}
+
+async function loadBackgrounds(){
+  const sel = document.getElementById('podcastBackground');
+  const hint = document.getElementById('podcastHint');
+  if (!sel) return;
+  const previous = sel.value;
+  sel.innerHTML = '<option value="">— loading —</option>';
+  const prof = pageProfile();
+  const qs = prof ? '?profile=' + encodeURIComponent(prof) : '';
+  const r = await fetch(`${API}/list-backgrounds${qs}`).catch(() => null);
+  if (!r || !r.ok){
+    sel.innerHTML = '<option value="">— could not load backgrounds —</option>';
+    updateActionButtons();
+    return;
+  }
+  const data = await r.json();
+  if (data.error){
+    sel.innerHTML = `<option value="">${esc(data.error)}</option>`;
+    if (hint) hint.textContent = data.source_path ? `Folder: ${data.source_path}` : '';
+    updateActionButtons();
+    return;
+  }
+  const files = data.files || [];
+  sel.innerHTML = files.length ? '' : '<option value="">— no background videos —</option>';
+  for (const file of files){
+    const opt = document.createElement('option');
+    opt.value = file.path;
+    opt.textContent = `${file.name}${file.duration ? ' · ⏱ ' + fmtDuration(file.duration) : ''}`;
+    sel.appendChild(opt);
+  }
+  if (previous && files.some(f => f.path === previous)) sel.value = previous;
+  else if (files.length) sel.value = files[0].path;
+  if (hint) hint.textContent = data.source_path ? `Backgrounds from ${data.source_path}` : '';
+  updateActionButtons();
+}
+
+async function saveConfigPanel(){
+  const input = document.getElementById('cfgBackgroundPath');
+  const status = document.getElementById('cfgStatus');
+  const value = input.value.trim();
+  status.textContent = 'Saving…';
+  status.className = 'statusLine';
+  const r = await fetch(`${API}/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ background_path: value }),
+  }).catch(() => null);
+  if (!r || !r.ok){
+    let detail = 'Could not save';
+    try { const err = await r.json(); detail = err.detail || detail; } catch {}
+    status.textContent = detail;
+    status.className = 'statusLine err';
+    return;
+  }
+  const data = await r.json();
+  input.value = data.background_path || value;
+  status.textContent = 'Saved (all profiles)';
+  status.className = 'statusLine ok';
+  await loadBackgrounds();
+}
+
+async function startApiJob(endpoint, payload, kind){
+  setCardStatus(kind, 'Starting…', '');
+  setRunning(true);
+  setStatus('Starting…');
+  document.getElementById('steps').innerHTML = '';
+  document.getElementById('console').textContent = '';
+  document.getElementById('resultsCard').style.display = 'none';
+  const r = await fetch(`${API}${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => null);
+  if (!r || !r.ok){
+    let detail = 'Could not start the job';
+    try { const err = await r.json(); detail = err.detail || detail; } catch {}
+    setRunning(false);
+    setCardStatus(kind, detail, 'err');
+    setStatus(detail, 'err');
+    return;
+  }
+  const data = await r.json();
+  currentJob = data.job_id;
+  setStatus('Running…');
+  setCardStatus(kind, 'Running…', '');
+  schedulePoll();
+}
+
+function startMerge(){
+  if (running || queues.merge.length < 2) return;
+  startApiJob('/merge', {
+    sources: queues.merge.map(file => file.path),
+    output: document.getElementById('mergeOutput').value.trim(),
+    profile: pageProfile(),
+  }, 'merge');
+}
+
+function startPodcast(){
+  if (running || !queues.podcast.length) return;
+  const background = document.getElementById('podcastBackground').value;
+  if (!background){ setCardStatus('podcast', 'Pick a background video first', 'err'); return; }
+  const thr = document.getElementById('silenceThreshold').value.trim();
+  const mindur = document.getElementById('silenceMinDuration').value.trim();
+  startApiJob('/podcast', {
+    sources: queues.podcast.map(file => file.path),
+    background,
+    output: document.getElementById('podcastOutput').value.trim(),
+    do_remove_silence: document.getElementById('podcastRemoveSilence').checked,
+    threshold: thr ? parseFloat(thr) : null,
+    min_silence_duration: mindur ? parseFloat(mindur) : null,
+    profile: pageProfile(),
+  }, 'podcast');
+}
+
 function setRunning(value){
   running = value;
   document.getElementById('startBtn').disabled = value;
   document.getElementById('fileSelect').disabled = value;
   document.getElementById('reloadBtn').disabled = value;
   document.getElementById('labProfile').disabled = value;
+  for (const id of ['mergeAdd', 'podcastAdd', 'bgReload', 'cfgSave', 'podcastRemoveSilence']){
+    const el = document.getElementById(id);
+    if (el) el.disabled = value;
+  }
+  updateActionButtons();
 }
 
 function setStatus(text, cls){
@@ -443,7 +755,8 @@ const STEP_ICON = { pending: '⏳', running: '⏵', done: '✅', skipped: '⏭',
 function renderSteps(data){
   const steps = data.steps || [];
   const box = document.getElementById('steps');
-  const videoSecs = data.silenced_duration != null
+  const isLab = (data.kind || 'lab') === 'lab';
+  const videoSecs = isLab && data.silenced_duration != null
     ? data.silenced_duration
     : (data.status !== 'running' ? data.duration_seconds : null);
   box.innerHTML = steps.map(s => {
@@ -461,8 +774,8 @@ function renderSteps(data){
   }).join('') + (videoSecs ? `<div class="step done">
       <div class="icon">⏱</div>
       <div class="body">
-        <div class="name">Video length</div>
-        <div class="meta">${fmtDuration(videoSecs)}${videoSecs > 180 ? ' ⚠️ over 3:00' : ''}</div>
+        <div class="name">${isLab ? 'Video length' : 'Output length'}</div>
+        <div class="meta">${fmtDuration(videoSecs)}${isLab && videoSecs > 180 ? ' ⚠️ over 3:00' : ''}</div>
       </div>
     </div>` : '');
   document.getElementById('console').textContent = steps
@@ -527,12 +840,15 @@ async function pollStatus(){
   renderSteps(data);
   if (data.status === 'done' || data.status === 'error' || data.gone){
     setRunning(false);
+    const kind = data.kind || 'lab';
     if (data.status === 'error'){
       setStatus(data.error || 'Job failed', 'err');
+      if (kind !== 'lab') setCardStatus(kind, data.error || 'Job failed', 'err');
     } else if (data.gone){
       setStatus('Job is gone (server restarted)', 'err');
     } else {
       setStatus('Done', 'ok');
+      if (kind !== 'lab') setCardStatus(kind, 'Done', 'ok');
     }
     renderResults(data);
     loadFiles();
@@ -599,6 +915,7 @@ async function reloadAll(){
   applyProfileTone();
   await loadConfig();
   await loadFiles();
+  await loadBackgrounds();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -606,12 +923,55 @@ document.addEventListener('DOMContentLoaded', () => {
   reloadAll();
   document.getElementById('fileSelect').addEventListener('change', onFileSelected);
   document.getElementById('reloadBtn').addEventListener('click', loadFiles);
-  document.getElementById('labProfile').addEventListener('change', () => { applyProfileTone(); loadConfig(true).then(loadFiles); });
+  document.getElementById('labProfile').addEventListener('change', () => {
+    applyProfileTone();
+    loadConfig(true).then(() => Promise.all([loadFiles(), loadBackgrounds()]));
+  });
   document.getElementById('transcriptEngine').addEventListener('change', () => { updateEngineUi(); saveUiState(); });
   for (const id of ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'model', 'silenceThreshold', 'silenceMinDuration']){
     const el = document.getElementById(id);
     if (el) el.addEventListener('change', saveUiState);
   }
+
+  // Config expander (same pattern as long_publish)
+  document.getElementById('cfgToggle').addEventListener('click', () => {
+    const panel = document.getElementById('cfgPanel');
+    const open = panel.style.display !== 'block';
+    panel.style.display = open ? 'block' : 'none';
+    document.getElementById('cfgToggle').textContent =
+      open ? '⚙ Config (click to hide)' : '⚙ Config (click to show)';
+  });
+  document.getElementById('cfgSave').addEventListener('click', saveConfigPanel);
+
+  // Merge / podcast builders
+  document.getElementById('mergeAdd').addEventListener('click', () => addToQueue('merge'));
+  document.getElementById('podcastAdd').addEventListener('click', () => addToQueue('podcast'));
+  document.getElementById('mergeReverse').addEventListener('click', () => reverseQueue('merge'));
+  document.getElementById('podcastReverse').addEventListener('click', () => reverseQueue('podcast'));
+  document.getElementById('mergeBtn').addEventListener('click', startMerge);
+  document.getElementById('podcastBtn').addEventListener('click', startPodcast);
+  document.getElementById('bgReload').addEventListener('click', loadBackgrounds);
+  document.getElementById('podcastBackground').addEventListener('change', updateActionButtons);
+  for (const kind of ['merge', 'podcast']){
+    document.getElementById(kind + 'Queue').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-act]');
+      if (!btn) return;
+      const index = parseInt(btn.dataset.i, 10);
+      const act = btn.dataset.act;
+      if (act === 'up') moveQueueItem(kind, index, -1);
+      else if (act === 'down') moveQueueItem(kind, index, 1);
+      else if (act === 'remove'){
+        queues[kind].splice(index, 1);
+        renderQueue(kind);
+        updateQueueDefaults(kind);
+      }
+    });
+    document.getElementById(kind + 'Pick').addEventListener('dblclick', () => addToQueue(kind));
+    const output = document.getElementById(kind + 'Output');
+    output.addEventListener('input', () => { delete output.dataset.auto; });
+  }
+  renderQueue('merge');
+  renderQueue('podcast');
 });
 </script>
 </body>
