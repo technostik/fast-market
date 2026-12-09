@@ -388,6 +388,15 @@ def _format_effective_params(params: dict, source: str) -> str:
     )
 
 
+def _format_silence_params(params: dict, source: str) -> str:
+    """Effective params of the plain RMS remover (no rhythm/transcript logic)."""
+    return (
+        "Silence params "
+        f"(threshold={params['threshold']:g}dB "
+        f"min_silence={params['min_silence_duration']:.0f}ms) [{source}]"
+    )
+
+
 def _effective_params_and_source(cli_values: dict) -> tuple[dict, str]:
     """Resolve CLI > config file > defaults; returns (params, source label)."""
     from commands.remove_silence.config import config_file_paths, resolve_rhythm_params
@@ -532,7 +541,7 @@ def register(plugin_manifests: dict) -> CommandManifest:
             "threshold": threshold,
             "min_silence_duration": min_silence_duration,
         })
-        click.echo(_format_effective_params(rhythm, source), err=True)
+        click.echo(_format_silence_params(rhythm, source), err=True)
         threshold = rhythm["threshold"]
         min_silence = rhythm["min_silence_duration"]
         

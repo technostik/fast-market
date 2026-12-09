@@ -376,11 +376,27 @@ async def _run(job, step, *cmd: str):
     set_active_proc(proc)
     try:
         async def _stream(stream, prefix):
+            # ffmpeg/MoviePy progress lines end with '\r' and no '\n'. A bare
+            # readline() buffers the whole run in asyncio's 64 KiB StreamReader
+            # and then raises
+            # "ValueError: Separator is not found, and chunk exceed the limit".
+            pending = ""
             while True:
-                line = await stream.readline()
-                if not line:
+                chunk = await stream.read(65536)
+                if not chunk:
                     break
-                text = line.decode(errors="replace").rstrip()
+                parts = re.split(r"[\r\n]", pending + chunk.decode(errors="replace"))
+                pending = parts.pop()
+                for line in parts:
+                    text = line.strip()
+                    if text and step:
+                        if step.output:
+                            step.output += "\n"
+                        step.output += f"{prefix}{text}"
+                if len(pending) > 200_000:
+                    pending = ""
+            if pending:
+                text = pending.strip()
                 if text and step:
                     if step.output:
                         step.output += "\n"

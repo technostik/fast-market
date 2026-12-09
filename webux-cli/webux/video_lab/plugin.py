@@ -446,6 +446,22 @@ def _tail(text: str, limit: int = 1200) -> str:
     return text[-limit:] if len(text) > limit else text
 
 
+# Long media jobs print progress with '\r' and no '\n' (ffmpeg/MoviePy). Keep the
+# streamed console bounded instead of growing it for the whole run.
+_MAX_STEP_OUTPUT = 200_000
+
+
+def _append_output(step: LabStep, prefix: str, text: str) -> None:
+    text = (text or "").strip()
+    if not text:
+        return
+    if step.output:
+        step.output += "\n"
+    step.output += f"{prefix}{text}"
+    if len(step.output) > _MAX_STEP_OUTPUT:
+        step.output = step.output[-_MAX_STEP_OUTPUT:]
+
+
 async def _run_step(
     job: LabJob, step: LabStep, cmd: list[str], timeout: int | None = None
 ) -> int:
@@ -464,15 +480,25 @@ async def _run_step(
         raise RuntimeError("video CLI not found in PATH") from exc
 
     async def _stream(stream, prefix: str) -> None:
+        # ffmpeg/MoviePy progress lines end with '\r', not '\n'. Reading them
+        # with StreamReader.readline() buffers the entire run in asyncio's
+        # 64 KiB StreamReader and then raises
+        # "ValueError: Separator is not found, and chunk exceed the limit".
+        # Read raw chunks and split on both separators instead.
+        pending = ""
         while True:
-            line = await stream.readline()
-            if not line:
+            chunk = await stream.read(65536)
+            if not chunk:
                 break
-            text = line.decode(errors="replace").rstrip()
-            if text:
-                if step.output:
-                    step.output += "\n"
-                step.output += f"{prefix}{text}"
+            parts = re.split(r"[\r\n]", pending + chunk.decode(errors="replace"))
+            pending = parts.pop()
+            for line in parts:
+                _append_output(step, prefix, line)
+            if len(pending) > _MAX_STEP_OUTPUT:
+                _append_output(step, prefix, pending)
+                pending = ""
+        if pending:
+            _append_output(step, prefix, pending)
 
     try:
         await asyncio.wait_for(
@@ -978,6 +1004,8 @@ async def start(req: StartRequest):
         do_extract_subtitles=req.do_extract_subtitles,
         do_extract_json=req.do_extract_json,
         do_extract_txt=req.do_extract_txt,
+        silence_threshold=req.silence_threshold,
+        silence_min_duration=req.silence_min_duration,
         steps=_build_steps(req),
         operations=operations,
     )

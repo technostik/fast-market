@@ -358,21 +358,24 @@ async def _run(job, step, *cmd: str):
     set_active_proc(proc)
     try:
         async def _stream(stream, prefix):
-            buf = b""
+            # Split on both separators: ffmpeg/MoviePy progress ends with '\r'.
+            pending = ""
             while True:
-                chunk = await stream.read(4096)
+                chunk = await stream.read(65536)
                 if not chunk:
                     break
-                buf += chunk
-                while b"\n" in buf:
-                    raw, buf = buf.split(b"\n", 1)
-                    text = raw.decode(errors="replace").rstrip()
+                parts = re.split(r"[\r\n]", pending + chunk.decode(errors="replace"))
+                pending = parts.pop()
+                for line in parts:
+                    text = line.strip()
                     if text and step:
                         if step.output:
                             step.output += "\n"
                         step.output += f"{prefix}{text}"
-            if buf:
-                text = buf.decode(errors="replace").rstrip()
+                if len(pending) > 200_000:
+                    pending = ""
+            if pending:
+                text = pending.strip()
                 if text and step:
                     if step.output:
                         step.output += "\n"

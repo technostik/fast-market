@@ -159,6 +159,53 @@ def test_start_rejects_when_busy(tmp_path, monkeypatch):
     assert res.status_code == 409
 
 
+def test_start_forwards_silence_overrides(tmp_path, monkeypatch):
+    """The UI threshold/min-silence must reach the job, not just the step label."""
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.mp4").write_text("x")
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_jobs", {})
+
+    async def noop(job):
+        return None
+
+    monkeypatch.setattr(plugin, "_run_job", noop)
+    res = _client().post("/api/video_lab/start", json={
+        "source": str(root / "a.mp4"),
+        "do_remove_silence": True,
+        "do_extract_subtitles": False,
+        "silence_threshold": -50,
+        "silence_min_duration": 150,
+    })
+    assert res.status_code == 200, res.text
+    job = plugin._jobs[res.json()["job_id"]]
+    assert job.silence_threshold == -50
+    assert job.silence_min_duration == 150
+    assert job.steps[0].name == "Remove silence (threshold -50 dB, min 150 ms)"
+
+
+def test_run_step_survives_a_very_long_progress_line(tmp_path):
+    """ffmpeg/MoviePy progress uses '\\r', so a line can exceed asyncio's 64 KiB
+    StreamReader limit. readline() then raised
+    'ValueError: Separator is not found, and chunk exceed the limit'."""
+    job = plugin.LabJob(
+        job_id="j", source=str(tmp_path / "a.mp4"), profile="test",
+        language="fr", model="medium",
+    )
+    step = plugin.LabStep("noisy")
+    code = (
+        "import sys\n"
+        "for i in range(20000):\n"
+        "    sys.stderr.write('progress %d\\r' % i)\n"
+        "sys.stderr.write('done\\n')\n"
+    )
+    rc = asyncio.run(plugin._run_step(job, step, [sys.executable, "-c", code], timeout=30))
+    assert rc == 0
+    assert "done" in step.output
+    assert "progress 19999" in step.output
+
+
 def test_status_unknown_job_is_terminal():
     res = _client().get("/api/video_lab/status/nope")
     assert res.status_code == 200
@@ -270,6 +317,31 @@ def test_job_runs_steps_and_writes_meta(tmp_path, monkeypatch):
     assert meta["video_lab"]["last_status"] == "done"
     assert meta["video_lab"]["outputs"]["transcript_json"].endswith("a.json")
     assert meta["transcript_text"].strip() == "Bonjour le monde"
+
+
+def test_job_passes_silence_overrides_to_cli(tmp_path, monkeypatch):
+    """The per-job threshold/min-silence must reach the CLI, not just the label."""
+    root = tmp_path / "videos"
+    root.mkdir()
+    source = root / "a.mp4"
+    source.write_text("x")
+    _patch_common(monkeypatch, root)
+    calls: list[list[str]] = []
+    _install_fake_runner(monkeypatch, calls)
+
+    job = plugin.LabJob(
+        job_id="j", source=str(source), profile="test", language="fr",
+        model="medium", use_modal=False, do_remove_silence=True,
+        silence_threshold=-50.0, silence_min_duration=150.0,
+        steps=[plugin.LabStep("Remove silence")],
+        operations=["remove_silence"],
+    )
+    asyncio.run(plugin._run_job(job))
+
+    assert job.status == "done", job.error
+    cmd = calls[0]
+    assert cmd[cmd.index("--threshold") + 1] == "-50"
+    assert cmd[cmd.index("--min-silence-duration") + 1] == "150"
 
 
 def test_ass_only_transcription_uses_modal(tmp_path, monkeypatch):

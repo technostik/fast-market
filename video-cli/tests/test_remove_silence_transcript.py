@@ -756,6 +756,18 @@ def _make_tone_silence_tone(path: Path) -> None:
     )
 
 
+def test_simple_params_line_has_no_rhythm_wording():
+    from commands.remove_silence.register import _format_silence_params
+
+    line = _format_silence_params(
+        {"threshold": -50.0, "min_silence_duration": 150.0}, "defaults"
+    )
+    assert line.startswith("Silence params")
+    assert "Rhythm" not in line
+    assert "threshold=-50dB" in line
+    assert "min_silence=150ms" in line
+
+
 def test_end_to_end_transcript_cut_keeps_sentence_pause(tmp_path):
     from commands.remove_silence.register import remove_silence_transcript
 

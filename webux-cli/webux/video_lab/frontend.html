@@ -189,6 +189,7 @@
             <input type="number" id="silenceMinDuration" step="10" placeholder="CLI default">
           </label>
         </div>
+        <div class="hint">A more negative threshold keeps more quiet speech (−55 dB is gentle, −35 dB cuts hard and can clip word endings). Min silence is the gap kept between words: raise it if word tails get cut.</div>
         <div class="hint" id="engineHint"></div>
 
         <div class="row" style="margin-top:14px;">
@@ -775,7 +776,7 @@ function renderSteps(data){
       <div class="icon">⏱</div>
       <div class="body">
         <div class="name">${isLab ? 'Video length' : 'Output length'}</div>
-        <div class="meta">${fmtDuration(videoSecs)}${isLab && videoSecs > 180 ? ' ⚠️ over 3:00' : ''}</div>
+        <div class="meta">${fmtDuration(videoSecs)}${isLab && videoSecs > 180 ? ' · ⚠️ over 3:00 (too long for a short, not an error)' : ''}</div>
       </div>
     </div>` : '');
   document.getElementById('console').textContent = steps
