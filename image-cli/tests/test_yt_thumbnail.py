@@ -461,6 +461,92 @@ class TestSuggestions:
         assert meta["thumbnail_prompt"] == "A DRAMATIC SCENE"
         assert meta["files"]["transcript_txt"].endswith("video_transcript.txt")
 
+    def test_suggest_scene_passes_guideline_argument(
+        self, video_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A prompt template declaring {guideline} gets the brief as an arg."""
+        import asyncio
+
+        calls: list[list[str]] = []
+        seen: dict[str, str] = {}
+
+        async def fake_run(job_id: str, cmd: list[str], env=None):
+            calls.append(list(cmd))
+            if "get" in cmd:
+                return json.dumps({"parameters": ["transcript", "guideline"]})
+            arg = next(a for a in cmd if a.startswith("guideline=@"))
+            seen["path"] = arg.split("=", 1)[1][1:]
+            seen["text"] = Path(seen["path"]).read_text(encoding="utf-8")
+            return "A GUIDED SCENE"
+
+        monkeypatch.setattr(yt_thumb, "_run_and_log", fake_run)
+        monkeypatch.setattr(yt_thumb, "_publish_cfg", lambda profile=None: {
+            "video_source_path": str(video_dir),
+            "default_thumbnail_prompt": "youtube-thumbnail",
+        })
+        (video_dir / "video_transcript.txt").write_text("bonjour", encoding="utf-8")
+        src = str((video_dir / "video.mp4").resolve())
+
+        async def _go():
+            body = await yt_thumb.suggest_scene(yt_thumb.SuggestRequest(
+                source=src, guideline="un homme en costume, fond noir",
+            ))
+            return await _await_job(body["job_id"])
+
+        status = asyncio.run(_go())
+        assert status["status"] == "done", status
+        assert status["result"]["scene"] == "A GUIDED SCENE"
+        assert calls[0][1:4] == ["get", "youtube-thumbnail", "--format"]
+        assert calls[1][1:3] == ["apply", "youtube-thumbnail"]
+        assert any(a.startswith("transcript=@") for a in calls[1])
+        assert seen["text"] == "un homme en costume, fond noir"
+        # The temp guideline file is removed once the prompt has run.
+        assert not Path(seen["path"]).exists()
+
+    def test_suggest_scene_merges_guideline_when_template_lacks_placeholder(
+        self, video_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """An older/custom template without {guideline} gets a merged input."""
+        import asyncio
+
+        calls: list[list[str]] = []
+        seen: dict[str, str] = {}
+
+        async def fake_run(job_id: str, cmd: list[str], env=None):
+            calls.append(list(cmd))
+            if "get" in cmd:
+                return json.dumps({"parameters": ["transcript"]})
+            arg = next(a for a in cmd if a.startswith("transcript=@"))
+            seen["path"] = arg.split("=", 1)[1][1:]
+            seen["input"] = Path(seen["path"]).read_text(encoding="utf-8")
+            return "MERGED SCENE"
+
+        monkeypatch.setattr(yt_thumb, "_run_and_log", fake_run)
+        monkeypatch.setattr(yt_thumb, "_publish_cfg", lambda profile=None: {
+            "video_source_path": str(video_dir),
+            "default_thumbnail_prompt": "old-thumbnail-prompt",
+        })
+        (video_dir / "video_transcript.txt").write_text(
+            "bonjour le monde", encoding="utf-8"
+        )
+        src = str((video_dir / "video.mp4").resolve())
+
+        async def _go():
+            body = await yt_thumb.suggest_scene(yt_thumb.SuggestRequest(
+                source=src, guideline="une scène dans le noir",
+            ))
+            return await _await_job(body["job_id"])
+
+        status = asyncio.run(_go())
+        assert status["status"] == "done", status
+        assert status["result"]["scene"] == "MERGED SCENE"
+        assert calls[1][1:3] == ["apply", "old-thumbnail-prompt"]
+        assert not any(a.startswith("guideline=@") for a in calls[1])
+        assert "guideline=" in calls[1]
+        assert "une scène dans le noir" in seen["input"]
+        assert "bonjour le monde" in seen["input"]
+        assert not Path(seen["path"]).exists()
+
     def test_suggest_title_transcribes_when_missing(
         self, video_dir: Path, monkeypatch: pytest.MonkeyPatch
     ):

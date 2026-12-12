@@ -79,10 +79,10 @@ input[type=range] { flex:1; padding:0; }
         <div class="row"><textarea id="promptInp" rows="3" style="width:100%" placeholder="Describe the thumbnail scene, e.g. “put image 0 on a neon stage, dramatic light”"></textarea></div>
         <div class="row">
           <button class="btn-primary" id="composeBtn">✨ Compose thumbnail</button>
-          <button id="suggestSceneBtn" disabled title="Suggest the scene prompt from the transcript (transcribes it on the fly if needed)">🎬 Suggest scene</button>
+          <button id="suggestSceneBtn" disabled title="Suggest the scene prompt from the transcript — plus any text you wrote in the box above as a guideline (transcribes it on the fly if needed)">🎬 Suggest scene</button>
           <span id="composeOut" class="hint"></span>
         </div>
-        <div class="hint">“Suggest scene” needs a working video; it reuses an existing transcript or transcribes the video first.</div>
+        <div class="hint">“Suggest scene” needs a working video; it reuses an existing transcript or transcribes the video first. Any text you wrote in the prompt box above is used as a guideline on top of the transcript.</div>
       </div>
       <div class="card">
         <h3>🔎 Current</h3>
@@ -498,21 +498,37 @@ el('overlayBtn').onclick = async () => {
 };
 
 // ── Suggestions (scene prompt / overlay title) ─────────────────────────────
-async function runSuggestion(url, outEl, apply) {
+async function runSuggestion(url, outEl, apply, guideline = '') {
   const src = el('videoSel').value;
   if (!src) { status('Select a working video first', 'err'); return; }
-  status('Suggesting… (reuses the transcript, transcribes it if needed)');
-  const d = await runJob(API + url, { source: src }, outEl, 'Suggesting…');
+  status(guideline
+    ? 'Suggesting… (transcript + your guideline, transcribes it if needed)'
+    : 'Suggesting… (reuses the transcript, transcribes it if needed)');
+  const d = await runJob(API + url, { source: src, guideline }, outEl, 'Suggesting…');
   outEl.textContent = '';
   if (!d) return;
   apply(d);
 }
-el('suggestSceneBtn').onclick = () => runSuggestion('/suggest-scene', el('composeOut'), d => {
-  el('promptInp').value = d.scene;
-  el('promptInp').dataset.auto = d.scene;
-  delete el('promptInp').dataset.touched;
-  status('Scene suggested — review it, then Compose.', 'ok');
-});
+// The Compose textarea doubles as a brief for "Suggest scene": whatever the
+// user wrote guides the scene. An untouched auto-fill is the previous
+// suggestion, not a brief, so it must not be fed back in as a guideline.
+function composeGuideline() {
+  const inp = el('promptInp');
+  const value = inp.value.trim();
+  const auto = (inp.dataset.auto || '').trim();
+  return (inp.dataset.touched || (value && value !== auto)) ? value : '';
+}
+el('suggestSceneBtn').onclick = () => {
+  const guideline = composeGuideline();
+  runSuggestion('/suggest-scene', el('composeOut'), d => {
+    el('promptInp').value = d.scene;
+    el('promptInp').dataset.auto = d.scene;
+    delete el('promptInp').dataset.touched;
+    status(guideline
+      ? 'Scene suggested from transcript + your guideline — review it, then Compose.'
+      : 'Scene suggested — review it, then Compose.', 'ok');
+  }, guideline);
+};
 el('suggestTitleBtn').onclick = () => runSuggestion('/suggest-overlay-title', el('overlayOut'), d => {
   el('ovTitle').value = d.title;
   el('ovTitle').dataset.auto = d.title;

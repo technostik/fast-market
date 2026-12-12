@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -650,6 +651,22 @@ async def job_status(job_id: str):
 
 class SuggestRequest(BaseModel):
     source: str = ""
+    #: Free text written in the Compose box. Used as a guideline on top of
+    #: the transcript (empty = transcript only, the historical behaviour).
+    guideline: str = ""
+
+
+#: Huge pastes would blow the LLM context; a brief is a few lines anyway.
+_GUIDELINE_MAX_CHARS = 4000
+
+#: Framing used when the prompt template has no ``{guideline}`` placeholder
+#: (custom / older prompts): the guideline is merged into the transcript
+#: input, so it is still read as an instruction rather than as transcript.
+_GUIDELINE_NOTE = (
+    "[Direction de l'auteur — prioritaire sur la conceptualisation : elle fixe le "
+    "sujet, le cadrage ou la métaphore à montrer, et doit être reliée à la tension "
+    "du texte ci-dessous.]"
+)
 
 
 def _suggestion_prompt_names(profile: str | None) -> tuple[str, str]:
@@ -707,19 +724,75 @@ async def _ensure_transcript(
     return txt
 
 
-async def _suggest_worker(job_id: str, source: Path, kind: str) -> None:
+def _temp_input(text: str) -> Path:
+    """Write ``text`` to a temp file ``prompt apply`` can read as ``@path``."""
+    fd, name = tempfile.mkstemp(prefix="ytthumb-", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return Path(name)
+
+
+async def _prompt_parameters(
+    job_id: str, name: str, profile: str | None
+) -> set[str] | None:
+    """Placeholders declared by a saved prompt (``None`` when unreadable)."""
+    try:
+        stdout = await _run_and_log(
+            job_id, [_prompt(), "get", name, "--format", "json"], env=_job_env(profile)
+        )
+        payload = json.loads(stdout)
+    except (RuntimeError, ValueError):
+        return None
+    params = payload.get("parameters")
+    if not isinstance(params, list):
+        return None
+    return {str(param) for param in params}
+
+
+async def _suggest_worker(
+    job_id: str, source: Path, kind: str, guideline: str = ""
+) -> None:
     try:
         meta = _load_meta(source)
         profile = str(meta.get("profile") or "").strip() or None
         scene_name, title_name = _suggestion_prompt_names(profile)
         name = scene_name if kind == "scene" else title_name
         transcript = await _ensure_transcript(job_id, source, meta, profile)
-        _job_log(job_id, f"prompt apply {name}")
-        stdout = await _run_and_log(
-            job_id,
-            [_prompt(), "apply", name, f"transcript=@{transcript}"],
-            env=_job_env(profile),
-        )
+        guideline = (guideline or "").strip()
+        if len(guideline) > _GUIDELINE_MAX_CHARS:
+            guideline = guideline[:_GUIDELINE_MAX_CHARS]
+            _job_log(job_id, f"guideline truncated to {_GUIDELINE_MAX_CHARS} chars")
+        # ``guideline=`` is always passed: templates without the placeholder
+        # ignore the extra argument, templates with it resolve to empty when
+        # no brief was typed.
+        args = [f"transcript=@{transcript}", "guideline="]
+        tmp: Path | None = None
+        try:
+            if guideline:
+                params = await _prompt_parameters(job_id, name, profile)
+                if params is not None and "guideline" in params:
+                    tmp = _temp_input(guideline)
+                    args[1] = f"guideline=@{tmp}"
+                    _job_log(job_id, "guideline passed as {guideline}")
+                else:
+                    tmp = _temp_input(
+                        f"{_GUIDELINE_NOTE}\n{guideline}\n\n"
+                        f"{transcript.read_text(encoding='utf-8', errors='replace')}"
+                    )
+                    args[0] = f"transcript=@{tmp}"
+                    _job_log(
+                        job_id,
+                        f"prompt {name!r} has no {{guideline}} placeholder — "
+                        "guideline merged into the transcript input",
+                    )
+            _job_log(job_id, f"prompt apply {name}")
+            stdout = await _run_and_log(
+                job_id, [_prompt(), "apply", name, *args], env=_job_env(profile)
+            )
+        finally:
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
         text = stdout.strip()
         if not text:
             raise RuntimeError(f"Prompt {name!r} returned no text")
@@ -736,9 +809,13 @@ async def _suggest_worker(job_id: str, source: Path, kind: str) -> None:
 def _start_suggestion(req: SuggestRequest, kind: str) -> dict:
     root = _source_dir()
     source = _resolve_video(req.source, root)
+    guideline = (req.guideline or "").strip()
     job_id = _new_job(f"suggest-{kind}", str(source))
-    asyncio.create_task(_suggest_worker(job_id, source, kind))
-    logger.info("yt_thumbnail_suggest_start", job_id=job_id, kind=kind, source=str(source))
+    asyncio.create_task(_suggest_worker(job_id, source, kind, guideline))
+    logger.info(
+        "yt_thumbnail_suggest_start", job_id=job_id, kind=kind,
+        source=str(source), guideline_chars=len(guideline),
+    )
     return {"job_id": job_id}
 
 

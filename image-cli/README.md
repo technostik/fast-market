@@ -504,8 +504,12 @@ collision with the hub):
   publish config) for a scene prompt and a short uppercase overlay title.
   They reuse an existing transcript — `*_transcript.txt`, the ASS from a
   previous run, or the meta log — and only transcribe the video when none is
-  found. Both run as background jobs and persist the suggestion into the meta
-  so Long Publish sees it too.
+  found. Any text **you wrote** in the Compose box is sent as a guideline on
+  top of the transcript (an untouched auto-filled suggestion is ignored, so
+  clicking again does not feed the previous result back in); the prompt's
+  `{guideline}` placeholder carries it, and prompts without that placeholder
+  get it merged into the transcript input. Both run as background jobs and
+  persist the suggestion into the meta so Long Publish sees it too.
 - **Compose**: prompt + up to 4 source images (`-R` refs, "image 0..3") at
   YouTube size (1280×720), with the same overlay options as
   `image generate --title`.

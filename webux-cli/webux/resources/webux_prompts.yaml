@@ -578,22 +578,21 @@ prompts:
   model_provider: ''
   model_name: ''
 - name: youtube-thumbnail
-  description: Génère un prompt d'image pour la miniature YouTube en illustrant la tension narrative centrale (pas la transcription)
-  content: 'À partir de la transcription ci-dessous, identifie la SINGULIÈRE tension ou
-    le conflit narratif central qui donne envie de regarder — l''enjeu émotionnel, le
-    paradoxe, le "attends, quoi ?". Ne décris PAS la transcription littéralement et ne
-    la résume pas. Conceptualise UNE seule image frappante qui incarne cette tension.
+  description: Génère un prompt d'image pour la miniature YouTube en illustrant la tension narrative centrale (pas la transcription), en respectant la direction facultative de l'auteur
+  content: |
+    À partir de la transcription ci-dessous, identifie la SINGULIÈRE tension ou le conflit narratif central qui donne envie de regarder — l'enjeu émotionnel, le paradoxe, le "attends, quoi ?". Ne décris PAS la transcription littéralement et ne la résume pas. Conceptualise UNE seule image frappante qui incarne cette tension.
 
-    Renvoie UNIQUEMENT un prompt de génération d''image cinématique et détaillé (pour
-    FLUX) décrivant cette image : sujet, action, ambiance, éclairage, composition,
-    palette de couleurs et point focal. Pas de texte, pas de logo, pas de filigrane.
-    Rend-le contrasté et "stoppe-le-scroll".
+    Direction de l'auteur (facultative) :
+    {guideline}
+
+    Si cette direction n'est pas vide, elle est PRIORITAIRE sur ta conceptualisation : elle fixe le sujet, le cadrage, la métaphore ou l'élément à montrer. La transcription ne sert alors qu'à fournir la tension, le contexte et le ton que cette direction doit exprimer — et si la direction ressemble déjà à un prompt d'image, pars de celui-ci et affine-le sans changer son intention. En cas de contradiction, garde le sujet de la direction et rattache-le à la tension du sujet. Si elle est vide, ignore ce paragraphe.
+
+    Renvoie UNIQUEMENT un prompt de génération d'image cinématique et détaillé (pour FLUX) décrivant cette image : sujet, action, ambiance, éclairage, composition, palette de couleurs et point focal. Pas de texte, pas de logo, pas de filigrane. Rend-le contrasté et "stoppe-le-scroll".
 
     Transcription :
 
     {transcript}
 
-    '
   temperature: 0.7
   max_tokens: 2048
   model_provider: ''

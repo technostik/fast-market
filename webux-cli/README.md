@@ -153,8 +153,10 @@ small-change edits, and push to YouTube. **🎬 Suggest scene** / **💡 Suggest
 title** reuse the video's transcript (transcribing it only when none exists)
 and write their suggestions into the shared `*-long-meta.json` — the same keys
 Long Publish fills during its thumbnail step, so the two tabs hand work back and
-forth. Files are versioned `<stem>_thumb[_overlay]_<N>` next to the video. See
-`image-cli/README.md` for details.
+forth. Text you wrote in the Compose box is sent as a guideline on top of the
+transcript (an untouched auto-filled suggestion is not). Files are versioned
+`<stem>_thumb[_overlay]_<N>` next to the video. See `image-cli/README.md` for
+details.
 
 API prefix: `/api/yt_thumbnail/`
 

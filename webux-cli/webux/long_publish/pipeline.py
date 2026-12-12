@@ -318,7 +318,12 @@ async def _generate_image_prompt(job: Job, transcript_path: str, pub_cfg: dict) 
     video title."""
     name = pub_cfg.get("default_thumbnail_prompt", "").strip() or "youtube-thumbnail"
     if name and transcript_path and Path(transcript_path).exists():
-        rc, out = await _run(job, None, _pr(), "apply", name, f"transcript=@{transcript_path}")
+        # ``guideline=`` keeps ``youtube-thumbnail`` resolvable (it declares
+        # {guideline}); the pipeline never has a user brief, so it stays empty.
+        rc, out = await _run(
+            job, None, _pr(), "apply", name,
+            f"transcript=@{transcript_path}", "guideline=",
+        )
         if rc == 0 and out.strip():
             return out.strip()
     if transcript_path and Path(transcript_path).exists():
