@@ -33,6 +33,7 @@ packages = [
     "commands.burn_subtitles",
     "commands.concat",
     "commands.podcast",
+    "commands.extract_audio",
     "commands.duration",
     "commands.assemble",
     "commands.modal_diagnose",

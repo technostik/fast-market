@@ -295,8 +295,9 @@ class LabJob:
     source_duration: float | None = None
     silenced_duration: float | None = None
     # "lab" (silence/subtitles), "merge" (stream-copy concat), "podcast"
-    # (audio merge + silence removal + background loop). Merge/podcast jobs run
-    # one CLI command and never touch the shared short_publish meta log.
+    # (audio merge + silence removal + background loop), "audio" (same chain
+    # but encodes OGG). These command jobs run one CLI command and never touch
+    # the shared short_publish meta log.
     kind: str = "lab"
     sources: list[str] = field(default_factory=list)
     background: str = ""
@@ -786,6 +787,7 @@ def _meta_summary(meta: dict) -> dict[str, Any]:
 async def list_files(
     path: str | None = Query(default=None),
     profile: str | None = Query(default=None),
+    include_all: bool = Query(default=False, alias="all"),
 ):
     if not profile:
         profile = resolve_profile()
@@ -798,25 +800,29 @@ async def list_files(
 
     exts = _allowed_extensions(pub)
 
-    # Hide files produced by either pipeline (short_publish or Video Lab).
+    # Hide files produced by either pipeline (short_publish or Video Lab),
+    # unless the caller explicitly asks for every media file: an already
+    # processed output (e.g. *_nosilence.mp4) is still a valid podcast input.
     produced: set[str] = set()
-    for meta_file in directory.glob("*-meta.json"):
-        try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        for value in (meta.get("files") or {}).values():
-            if value:
-                produced.add(str(Path(str(value)).expanduser().resolve()))
+    if not include_all:
+        for meta_file in directory.glob("*-meta.json"):
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            for value in (meta.get("files") or {}).values():
+                if value:
+                    produced.add(str(Path(str(value)).expanduser().resolve()))
 
     entries = []
     for file in directory.iterdir():
         if not file.is_file() or file.suffix.lower() not in exts:
             continue
-        if _INTERMEDIATE_RE.search(file.stem) or is_no_signature_source(file):
-            continue
-        if str(file.resolve()) in produced:
-            continue
+        if not include_all:
+            if _INTERMEDIATE_RE.search(file.stem) or is_no_signature_source(file):
+                continue
+            if str(file.resolve()) in produced:
+                continue
         entries.append(file)
     entries.sort(key=lambda f: f.stat().st_mtime, reverse=True)
 
@@ -1051,14 +1057,28 @@ class PodcastRequest(BaseModel):
     profile: str = ""
 
 
+class ExtractAudioRequest(BaseModel):
+    sources: list[str]
+    output: str = ""
+    do_remove_silence: bool = True
+    threshold: float | None = None
+    min_silence_duration: float | None = None
+    profile: str = ""
+
+
 def _validate_clip_list(
     sources: list[str],
     profile: str,
     *,
-    expect: str | None = None,
     min_count: int = 2,
 ) -> list[Path]:
-    """Validate an ordered clip list: inside the source root, same kind/format."""
+    """Validate an ordered clip list: inside the source root, same format.
+
+    The suffix check also fixes the kind: video and audio extensions are
+    disjoint, so a run is either all-video or all-audio. Merge rejects a mixed
+    kind defensively; podcast and extract-audio accept both (a video file is
+    used as its audio track).
+    """
     if len(sources) < min_count:
         raise HTTPException(
             status_code=400,
@@ -1079,11 +1099,6 @@ def _validate_clip_list(
         raise HTTPException(
             status_code=400, detail="Do not mix audio and video files in one run"
         )
-    is_audio = kinds.pop()
-    if expect == "audio" and not is_audio:
-        raise HTTPException(status_code=400, detail="Podcasts take audio files only")
-    if expect == "video" and is_audio:
-        raise HTTPException(status_code=400, detail="Expected video files")
 
     suffixes = {path.suffix.lower() for path in resolved}
     if len(suffixes) > 1:
@@ -1158,7 +1173,7 @@ async def podcast(req: PodcastRequest):
     profile = req.profile or resolve_profile()
     if _is_busy():
         raise HTTPException(status_code=409, detail="A Video Lab job is already running")
-    clips = _validate_clip_list(req.sources, profile, expect="audio", min_count=1)
+    clips = _validate_clip_list(req.sources, profile, min_count=1)
     background = _validate_background(req.background)
     root = _source_root(profile)
     out = _resolve_output(root, req.output, f"{clips[0].stem}_podcast", ".mp4")
@@ -1193,5 +1208,52 @@ async def podcast(req: PodcastRequest):
     _jobs[job.job_id] = job
     asyncio.create_task(
         _run_command_job(job, cmd, out, timeout=_PODCAST_TIMEOUT_S)
+    )
+    return {"job_id": job.job_id, "output": str(out)}
+
+
+@router.post("/extract-audio")
+async def extract_audio(req: ExtractAudioRequest):
+    """Extract the audio of the queued clips to OGG, optionally trimmed.
+
+    Video inputs (e.g. OBS recordings) are accepted: the video track is
+    ignored and only the audio stream is used.
+    """
+    profile = req.profile or resolve_profile()
+    if _is_busy():
+        raise HTTPException(status_code=409, detail="A Video Lab job is already running")
+    clips = _validate_clip_list(req.sources, profile, min_count=1)
+    root = _source_root(profile)
+    out = _resolve_output(root, req.output, f"{clips[0].stem}_audio", ".ogg")
+
+    cmd = [_video(), "extract-audio", "-o", str(out)]
+    if not req.do_remove_silence:
+        cmd.append("--no-remove-silence")
+    if req.threshold is not None:
+        cmd += ["--threshold", f"{req.threshold:g}"]
+    if req.min_silence_duration is not None:
+        cmd += ["--min-silence-duration", f"{req.min_silence_duration:g}"]
+    cmd += [str(path) for path in clips]
+
+    pub = _load_publish_cfg(profile)
+    job = LabJob(
+        job_id=str(uuid.uuid4()),
+        source=str(clips[0]),
+        profile=profile,
+        language=str(pub.get("language", "fr")),
+        model=str(pub.get("model", "medium")),
+        kind="audio",
+        sources=[str(path) for path in clips],
+        output=str(out),
+        do_remove_silence=req.do_remove_silence,
+        silence_threshold=req.threshold,
+        silence_min_duration=req.min_silence_duration,
+        steps=[LabStep("Extract audio (merge → silence → OGG)")],
+        operations=["extract_audio"],
+    )
+    job.files["audio"] = str(out)
+    _jobs[job.job_id] = job
+    asyncio.create_task(
+        _run_command_job(job, cmd, out, timeout=_SPAWN_TIMEOUT_S)
     )
     return {"job_id": job.job_id, "output": str(out)}

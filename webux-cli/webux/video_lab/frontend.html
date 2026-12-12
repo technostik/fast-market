@@ -80,11 +80,14 @@
     <div class="row spread">
       <div>
         <div style="font-size:17px; font-weight:700;">🎬 Video Lab</div>
-        <div class="hint">Pick one file and run silence/subtitle operations, merge clips, or build a podcast from audio with a looping background. Results are written next to the source.</div>
+        <div class="hint">Pick one file and run silence/subtitle operations, merge clips, extract audio to OGG, or build a podcast (audio or video treated as audio) with a looping background. Results are written next to the source.</div>
       </div>
       <div class="row">
         <label for="labProfile" style="white-space:nowrap;" title="Profile used for the source folder, language and Whisper model. Defaults to the toolbar profile.">Profile</label>
         <select id="labProfile" data-profile-lock style="width:auto; max-width:180px;"></select>
+        <label class="hint" style="display:flex; align-items:center; gap:4px; white-space:nowrap;" title="Also list files already processed by the pipeline (e.g. *_nosilence, *_cut) so they can be reused as podcast sources">
+          <input type="checkbox" id="showAllFiles"> All files
+        </label>
         <button type="button" id="reloadBtn" title="Reload the file list">🔄</button>
       </div>
     </div>
@@ -99,7 +102,7 @@
       <button type="button" id="cfgSave">Save</button>
       <span id="cfgStatus" class="statusLine"></span>
     </div>
-    <div class="hint">Shared by every profile. Used by “Podcast from audio” to pick a silent loop video.</div>
+    <div class="hint">Shared by every profile. Used by “Podcast from audio or video” to pick a silent loop video.</div>
   </div>
 
   <div class="layout">
@@ -111,7 +114,7 @@
             <option value="">— loading —</option>
           </select>
         </div>
-        <div class="hint" id="sourceHint">Videos and audio from the profile's source folder.</div>
+        <div class="hint" id="sourceHint">Videos and audio from the profile's source folder. Tick “All files” to also list processed outputs (e.g. *_nosilence) as sources.</div>
         <div id="existingHint" class="hint hidden"></div>
 
         <div id="previewBox" class="preview-box">
@@ -238,8 +241,8 @@
     </div>
 
     <div class="card">
-      <div style="font-size:15px; font-weight:600;">🎙 Podcast from audio</div>
-      <div class="hint">Merge audio clips, remove silence, then loop a silent background video underneath. The output is an MP4 at the background's resolution.</div>
+      <div style="font-size:15px; font-weight:600;">🎙 Podcast from audio or video</div>
+      <div class="hint">Merge clips, remove silence, then either extract the audio as OGG or loop a silent background video underneath. Video files are treated as audio: their video track is ignored.</div>
       <div class="row" style="margin-top:10px;">
         <select id="podcastPick" multiple size="7" style="flex:1; min-width:200px;"></select>
         <button type="button" id="podcastAdd">Add →</button>
@@ -256,6 +259,11 @@
       </div>
       <div class="hint">Uses the threshold and min duration values from the Operations card.</div>
       <div class="row" style="margin-top:10px;">
+        <input type="text" id="audioOutput" placeholder="output name (extension added)" style="flex:1; min-width:150px;">
+        <button type="button" class="primary" id="audioBtn">Extract audio (.ogg)</button>
+        <span id="audioStatus" class="statusLine"></span>
+      </div>
+      <div class="row" style="margin-top:10px;">
         <input type="text" id="podcastOutput" placeholder="output name (extension added)" style="flex:1; min-width:150px;">
         <button type="button" class="primary" id="podcastBtn">Build podcast</button>
         <span id="podcastStatus" class="statusLine"></span>
@@ -268,7 +276,7 @@
 <script>
 const API = '/api/video_lab';
 const UI_STATE_KEY = 'video_lab_ui_v1';
-const UI_STATE_IDS = ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'transcriptEngine', 'model', 'silenceThreshold', 'silenceMinDuration'];
+const UI_STATE_IDS = ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'transcriptEngine', 'model', 'silenceThreshold', 'silenceMinDuration', 'showAllFiles'];
 const LABELS = {
   no_silence: 'Video without silence',
   transcript: 'ASS karaoke subtitles',
@@ -276,6 +284,7 @@ const LABELS = {
   transcript_json: 'JSON subtitles (word-level)',
   merge: 'Merged file',
   podcast: 'Podcast video',
+  audio: 'Audio (.ogg)',
 };
 
 let currentFile = null;
@@ -405,7 +414,10 @@ async function loadFiles(){
   const previous = sel.value;
   sel.innerHTML = '<option value="">— loading —</option>';
   const prof = pageProfile();
-  const qs = prof ? '?profile=' + encodeURIComponent(prof) : '';
+  const params = new URLSearchParams();
+  if (prof) params.set('profile', prof);
+  if (document.getElementById('showAllFiles')?.checked) params.set('all', '1');
+  const qs = params.toString() ? '?' + params.toString() : '';
   const r = await fetch(`${API}/list-files${qs}`).catch(() => null);
   if (!r || !r.ok){
     sel.innerHTML = '<option value="">— could not load files —</option>';
@@ -523,13 +535,14 @@ function populatePickers(){
     mergeOpt.value = f.path;
     mergeOpt.textContent = `${f.kind === 'audio' ? '🎵 ' : ''}${f.name}${duration}`;
     mergeSel.appendChild(mergeOpt);
-    if (f.kind === 'audio'){
-      podcastSel.appendChild(mergeOpt.cloneNode(true));
-    }
+    const podcastOpt = document.createElement('option');
+    podcastOpt.value = f.path;
+    podcastOpt.textContent = `${f.kind === 'audio' ? '🎵 ' : '🎥 '}${f.name}${duration}`;
+    podcastSel.appendChild(podcastOpt);
   }
   if (!filesCache.length){
     mergeSel.innerHTML = '<option value="">— no files —</option>';
-    podcastSel.innerHTML = '<option value="">— no audio files —</option>';
+    podcastSel.innerHTML = '<option value="">— no files —</option>';
   }
   updateActionButtons();
 }
@@ -589,23 +602,35 @@ function renderQueue(kind){
   updateActionButtons();
 }
 
-function updateQueueDefaults(kind){
-  const input = document.getElementById(kind + 'Output');
-  const items = queues[kind];
-  if (!input || !items.length) return;
+function _setAutoValue(input, value){
+  if (!input) return;
   if (input.value && input.dataset.auto !== '1') return;
-  const stem = items[0].name.replace(/\.[^.]+$/, '');
-  input.value = kind === 'podcast' ? `${stem}_podcast` : `${stem}_merged`;
+  input.value = value;
   input.dataset.auto = '1';
+}
+
+function updateQueueDefaults(kind){
+  const items = queues[kind];
+  if (!items.length) return;
+  const stem = items[0].name.replace(/\.[^.]+$/, '');
+  if (kind === 'podcast'){
+    // Both actions share the podcast queue: an OGG extraction or an MP4 render.
+    _setAutoValue(document.getElementById('podcastOutput'), `${stem}_podcast`);
+    _setAutoValue(document.getElementById('audioOutput'), `${stem}_audio`);
+  } else {
+    _setAutoValue(document.getElementById('mergeOutput'), `${stem}_merged`);
+  }
 }
 
 function updateActionButtons(){
   const mergeBtn = document.getElementById('mergeBtn');
   const podcastBtn = document.getElementById('podcastBtn');
+  const audioBtn = document.getElementById('audioBtn');
   if (!mergeBtn || !podcastBtn) return;
   const background = document.getElementById('podcastBackground');
   mergeBtn.disabled = running || queues.merge.length < 2;
   podcastBtn.disabled = running || queues.podcast.length < 1 || !(background && background.value);
+  if (audioBtn) audioBtn.disabled = running || queues.podcast.length < 1;
   const mergeReverse = document.getElementById('mergeReverse');
   const podcastReverse = document.getElementById('podcastReverse');
   if (mergeReverse) mergeReverse.disabled = running || queues.merge.length < 2;
@@ -732,13 +757,27 @@ function startPodcast(){
   }, 'podcast');
 }
 
+function startAudio(){
+  if (running || !queues.podcast.length) return;
+  const thr = document.getElementById('silenceThreshold').value.trim();
+  const mindur = document.getElementById('silenceMinDuration').value.trim();
+  startApiJob('/extract-audio', {
+    sources: queues.podcast.map(file => file.path),
+    output: document.getElementById('audioOutput').value.trim(),
+    do_remove_silence: document.getElementById('podcastRemoveSilence').checked,
+    threshold: thr ? parseFloat(thr) : null,
+    min_silence_duration: mindur ? parseFloat(mindur) : null,
+    profile: pageProfile(),
+  }, 'audio');
+}
+
 function setRunning(value){
   running = value;
   document.getElementById('startBtn').disabled = value;
   document.getElementById('fileSelect').disabled = value;
   document.getElementById('reloadBtn').disabled = value;
   document.getElementById('labProfile').disabled = value;
-  for (const id of ['mergeAdd', 'podcastAdd', 'bgReload', 'cfgSave', 'podcastRemoveSilence']){
+  for (const id of ['mergeAdd', 'podcastAdd', 'audioBtn', 'bgReload', 'cfgSave', 'podcastRemoveSilence']){
     const el = document.getElementById(id);
     if (el) el.disabled = value;
   }
@@ -924,6 +963,7 @@ document.addEventListener('DOMContentLoaded', () => {
   reloadAll();
   document.getElementById('fileSelect').addEventListener('change', onFileSelected);
   document.getElementById('reloadBtn').addEventListener('click', loadFiles);
+  document.getElementById('showAllFiles').addEventListener('change', () => { saveUiState(); loadFiles(); });
   document.getElementById('labProfile').addEventListener('change', () => {
     applyProfileTone();
     loadConfig(true).then(() => Promise.all([loadFiles(), loadBackgrounds()]));
@@ -951,8 +991,11 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('podcastReverse').addEventListener('click', () => reverseQueue('podcast'));
   document.getElementById('mergeBtn').addEventListener('click', startMerge);
   document.getElementById('podcastBtn').addEventListener('click', startPodcast);
+  document.getElementById('audioBtn').addEventListener('click', startAudio);
   document.getElementById('bgReload').addEventListener('click', loadBackgrounds);
   document.getElementById('podcastBackground').addEventListener('change', updateActionButtons);
+  const audioOutput = document.getElementById('audioOutput');
+  audioOutput.addEventListener('input', () => { delete audioOutput.dataset.auto; });
   for (const kind of ['merge', 'podcast']){
     document.getElementById(kind + 'Queue').addEventListener('click', (ev) => {
       const btn = ev.target.closest('button[data-act]');

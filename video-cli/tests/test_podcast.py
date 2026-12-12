@@ -88,6 +88,37 @@ def test_build_podcast_removes_silence_and_loops_background(tmp_path: Path):
     assert "Silence removed:" in result.output
 
 
+def test_video_input_is_used_as_audio(tmp_path: Path):
+    video = tmp_path / "obs.mp4"
+    background = tmp_path / "bg.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=10:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", str(video),
+        ],
+        check=True,
+    )
+    _background(background)
+    output = tmp_path / "podcast.mp4"
+
+    result = CliRunner().invoke(
+        register({}).click_command,
+        [
+            str(video),
+            "-o", str(output),
+            "--background", str(background),
+            "--threshold", "-40",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert output.exists()
+    assert 1.7 <= _duration(output) <= 2.3
+
+
 def test_no_remove_silence_keeps_the_full_length(tmp_path: Path):
     tone = tmp_path / "tone.wav"
     background = tmp_path / "bg.mp4"

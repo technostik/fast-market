@@ -75,7 +75,8 @@ The shared Click group also accepts these global options:
 | `video cut INPUT` | Trim a video at a timestamp using stream copy |
 | `video short-extractor INPUT` | Extract one clip or a JSON segment list and convert to 9:16 (portrait) |
 | `video concat INPUT... -o OUTPUT` | Concatenate two or more videos (or audio files) |
-| `video podcast AUDIO... -o OUTPUT` | Merge audio, remove silence, and loop a background video |
+| `video podcast AUDIO... -o OUTPUT` | Merge audio (video files used as audio), remove silence, and loop a background video |
+| `video extract-audio INPUT... -o OUTPUT.ogg` | Extract the audio track to OGG (video ignored), optionally after removing silence |
 | `video duration INPUT` | Print a video duration in seconds |
 | `video assemble IMAGE AUDIO` | Create a Ken Burns clip from an image and audio |
 | `video generate PROMPT` | Generate a video from text (or a still image) via fal.ai |
@@ -257,11 +258,11 @@ video concat part-01.mp4 part-02.mp4 -o episode.mp4 --copy
 
 ### `video podcast INPUT_AUDIO... -o OUTPUT --background BG`
 
-Build a video podcast in one command: concatenate the audio clips, optionally remove silence, then loop a silent background video underneath for the whole audio length. Inputs must share one audio format within a run (they are stream-copied before trimming); different runs may use different formats. The output is always an H.264/AAC MP4 at the background's native resolution.
+Build a video podcast in one command: concatenate the audio clips, optionally remove silence, then loop a silent background video underneath for the whole audio length. Inputs must share one format within a run (they are stream-copied before trimming); different runs may use different formats. Video files are accepted — an OBS recording, for example, contributes its audio track and its video track is ignored. The output is always an H.264/AAC MP4 at the background's native resolution.
 
 | Option | Short | Description | Default |
 |--------|-------|-------------|---------|
-| `INPUT_AUDIO...` | — | One or more audio files, same format | at least 1 required |
+| `INPUT_AUDIO...` | — | One or more audio (or video) files, same format | at least 1 required |
 | `--output` | `-o` | Output MP4 path | required |
 | `--background` | `-b` | Silent video looped under the audio | required |
 | `--no-remove-silence` | — | Merge the audio without trimming pauses | off |
@@ -273,6 +274,27 @@ Build a video podcast in one command: concatenate the audio clips, optionally re
 ```bash
 video podcast episode-01.mp3 episode-02.mp3 -o episode.mp4 --background loop.mp4
 video podcast interview.wav -o interview.mp4 -b loop.mp4 --no-remove-silence
+video podcast obs-session.mkv -o episode.mp4 -b loop.mp4
+```
+
+### `video extract-audio INPUT_FILES... -o OUTPUT.ogg`
+
+Extract the audio track of one or more media files to an OGG/Vorbis file. Video files are treated as audio recordings: only the audio stream is read, and the video track never reaches the output. The pipeline is the same as `video podcast` — concatenate the clips in order, optionally remove silence (on by default) — but it stops there instead of rendering a background video.
+
+All inputs in a run must share one format (the concat demuxer stream-copies them, and `-vn` drops the video stream of the merged intermediate); different runs may use different formats. Only `.ogg` output is supported.
+
+| Option | Short | Description | Default |
+|--------|-------|-------------|---------|
+| `INPUT_FILES...` | — | One or more audio (or video) files, same format | at least 1 required |
+| `--output` | `-o` | Output OGG path (must end in `.ogg`) | `<first input stem>_audio.ogg` |
+| `--no-remove-silence` | — | Extract the audio without trimming pauses | off |
+| `--threshold` | `-t` | Silence threshold in dB | video config / `-55.0` |
+| `--min-silence-duration` | — | Max silence kept between speech, in ms | video config / `150` |
+
+```bash
+video extract-audio interview.wav -o interview.ogg
+video extract-audio obs-session.mkv -o episode.ogg --threshold -40
+video extract-audio part-01.mp3 part-02.mp3 -o episode.ogg --min-silence-duration 150
 ```
 
 ### `video duration INPUT_FILE`
@@ -457,6 +479,7 @@ Local processing is the default. Add `--modal` to commands that support remote e
 | `burn-subtitles` | yes | yes |
 | `concat` | yes | yes |
 | `podcast` | yes | no |
+| `extract-audio` | yes | no |
 | `pipeline` | yes | yes |
 | `cut` | yes | no |
 | `duration` | yes | no |
@@ -513,6 +536,7 @@ The `webux-cli` publishing workflows use the granular commands so each processin
 - `webux-cli/webux/long_publish/pipeline.py` invokes silence removal, transcription, and concatenation.
 - `webux-cli/webux/short_publish/utils.py` invokes `video duration`.
 - `webux-cli/webux/storyboard/pipeline.py` invokes `video assemble`.
+- `webux-cli/webux/video_lab` invokes `video podcast` and `video extract-audio` from its podcast card (video inputs are used as audio).
 
 ## Features
 

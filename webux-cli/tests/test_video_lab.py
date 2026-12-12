@@ -79,6 +79,30 @@ def test_list_files_hides_intermediates_and_produced_outputs(tmp_path, monkeypat
     assert kinds["a.mp4"] == "video"
 
 
+def test_list_files_all_includes_intermediates_and_produced_outputs(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    for name in ("a.mp4", "b.ogg", "notes.txt", "a_nosilence.mp4", "c_cut.mkv",
+                 "no_signature_x.mp4", "a.ass"):
+        (root / name).write_text("x")
+    (root / "b-meta.json").write_text(json.dumps({
+        "files": {"no_silence": str(root / "a_nosilence.mp4")},
+        "completed_steps": [0, 1],
+    }))
+
+    _patch_common(monkeypatch, root)
+    res = _client().get("/api/video_lab/list-files", params={"all": "1"})
+    assert res.status_code == 200
+    names = [item["name"] for item in res.json()["files"]]
+    assert "a.mp4" in names
+    assert "b.ogg" in names
+    assert "a_nosilence.mp4" in names
+    assert "c_cut.mkv" in names
+    assert "no_signature_x.mp4" in names
+    assert "notes.txt" not in names
+    assert "a.ass" not in names
+
+
 def test_list_files_reports_processed_artifacts(tmp_path, monkeypatch):
     root = tmp_path / "videos"
     root.mkdir()
@@ -762,19 +786,87 @@ def test_podcast_can_skip_silence_removal(tmp_path, monkeypatch):
     assert "--no-remove-silence" in calls[0]
 
 
-def test_podcast_rejects_video_sources(tmp_path, monkeypatch):
+def test_podcast_accepts_video_sources(tmp_path, monkeypatch):
     root = tmp_path / "videos"
     root.mkdir()
     background_root = _background_root(tmp_path)
-    (root / "a.mp4").write_text("x")
+    video = root / "a.mp4"
+    video.write_text("x")
     _patch_common(monkeypatch, root)
     monkeypatch.setattr(plugin, "_background_root", lambda: background_root)
-    res = _client().post("/api/video_lab/podcast", json={
-        "sources": [str(root / "a.mp4")],
-        "background": str(background_root / "loop.mp4"),
+    calls: list[list[str]] = []
+    _install_command_runner(monkeypatch, calls)
+
+    response = _run_endpoint(lambda: plugin.podcast(plugin.PodcastRequest(
+        sources=[str(video)],
+        background=str(background_root / "loop.mp4"),
+        profile="test",
+    )))
+
+    assert response["output"].endswith("a_podcast.mp4")
+    assert calls[0][-1] == str(video.resolve())
+
+
+def test_extract_audio_builds_the_command(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    first = root / "a.mp4"
+    second = root / "b.mp4"
+    first.write_text("x")
+    second.write_text("x")
+    _patch_common(monkeypatch, root)
+    calls: list[list[str]] = []
+    _install_command_runner(monkeypatch, calls)
+
+    response = _run_endpoint(lambda: plugin.extract_audio(plugin.ExtractAudioRequest(
+        sources=[str(first), str(second)],
+        threshold=-30,
+        min_silence_duration=120,
+        do_remove_silence=True,
+        profile="test",
+    )))
+
+    assert response["output"].endswith("a_audio.ogg")
+    cmd = calls[0]
+    assert "extract-audio" in cmd
+    assert cmd[cmd.index("-o") + 1] == response["output"]
+    assert cmd[cmd.index("--threshold") + 1] == "-30"
+    assert cmd[cmd.index("--min-silence-duration") + 1] == "120"
+    assert "--no-remove-silence" not in cmd
+    assert cmd[-2:] == [str(first.resolve()), str(second.resolve())]
+    job = plugin._jobs[response["job_id"]]
+    assert job.kind == "audio"
+    assert job.files["audio"] == response["output"]
+
+
+def test_extract_audio_can_skip_silence_removal(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    audio = root / "a.ogg"
+    audio.write_text("x")
+    _patch_common(monkeypatch, root)
+    calls: list[list[str]] = []
+    _install_command_runner(monkeypatch, calls)
+
+    _run_endpoint(lambda: plugin.extract_audio(plugin.ExtractAudioRequest(
+        sources=[str(audio)],
+        do_remove_silence=False,
+        profile="test",
+    )))
+    assert "--no-remove-silence" in calls[0]
+
+
+def test_extract_audio_rejects_a_mixed_run(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.mp4").write_text("x")
+    (root / "b.ogg").write_text("x")
+    _patch_common(monkeypatch, root)
+    res = _client().post("/api/video_lab/extract-audio", json={
+        "sources": [str(root / "a.mp4"), str(root / "b.ogg")],
     })
     assert res.status_code == 400
-    assert "audio" in res.json()["detail"].lower()
+    assert "mix" in res.json()["detail"].lower()
 
 
 def test_podcast_rejects_background_outside_its_root(tmp_path, monkeypatch):
