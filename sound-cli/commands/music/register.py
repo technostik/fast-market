@@ -52,7 +52,7 @@ def register(plugin_manifests: dict) -> CommandManifest:
         "--engine", "-e",
         type=click.Choice(engine_choices),
         default=None,
-        help="Music generation engine (default: default_music_engine, else acestep)",
+        help="Music generation engine (default: default_music_engine, else acemusic)",
     )
     @click.option(
         "--duration", "-d",

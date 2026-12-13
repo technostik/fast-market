@@ -7,7 +7,7 @@ def _default_config() -> dict:
     """Return the built-in sound configuration defaults."""
     return {
         "default_engine": "kokoro",
-        "default_music_engine": "acestep",
+        "default_music_engine": "acemusic",
         "kokoro": {
             "voice": "am_michael*0.7,am_fenrir*0.3",
             "speed": 1.0,
@@ -57,6 +57,19 @@ def _default_config() -> dict:
         "musicgen": {
             "model": "facebook/musicgen-medium",
             "duration": 5.0,
+        },
+        "acemusic": {
+            "python": None,
+            "build_python": None,
+            "models": None,
+            "sessions": None,
+            "precision": "auto",
+            "lm_backend": "vllm",
+            "staged": "auto",
+            "duration": 180.0,
+            "timeout": 1800,
+            "keep_sessions": True,
+            "extra": [],
         },
         "transcribe": {
             "model": "medium",

@@ -10,7 +10,7 @@ Tool with pluggable input and output to help market content for web creators
 | `monitor` | `monitor-cli/` | Rule-based source monitoring |
 | `youtube` | `youtube-cli/` | YouTube Data API operations |
 | `image` | `image-cli/` | AI image generation |
-| `sound` | `sound-cli/` | TTS and music generation |
+| `sound` | `sound-cli/` | TTS and music generation (ACE-Step, ACE Music Flash, MusicGen) + model downloads |
 | `video` | `video-cli/` | Video processing and publishing pipeline |
 | `message` | `message-cli/` | Telegram messaging |
 | `prompt` | `prompt-cli/` | LLM prompt management |

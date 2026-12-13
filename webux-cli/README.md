@@ -139,6 +139,18 @@ View and edit skill plan files (`*.run.yaml`) and their associated skill/prompt 
 
 API prefix: `/api/skill_runner/`
 
+### 🎧 Sound Lab (`/soundlab`)
+
+A test bench for the `sound` CLI, in three cards.
+
+- **Speech** — pick a TTS engine (parsed live from `sound speak --help`), tweak its parameters, run a preset phrase or free text, compare attempts in the log console and the recent list.
+- **🎵 Music** — pick a music engine (parsed from `sound music --help`), write a caption, optional lyrics (untick *instrumental*), duration and seed; presets fill a caption/lyrics pair. Long renders run as background jobs because ACE Music is ~6× realtime on an 8 GB card (30 s ≈ 3 min, 180 s ≈ 18 min): the page polls `/api/soundlab/music/status/<job_id>`, shows elapsed/ETA, streams the engine log, and keeps finished songs in its list, so switching tabs or reloading does not lose a render. One job at a time — this GPU runs one model at a time, and the same guard blocks TTS and lipsync. ACE Music readiness is checked before starting (venv python + `lm-*`/`dit`/`decoder` weights), and the page shows `sound models download acemusic --install` instead of failing after twenty minutes.
+- **Talking head** — SadTalker lipsync from the last generated audio and a face image.
+
+Songs are written to `<workdir>/soundlab/music_<engine>_<stamp>.wav`, with the lyrics beside them as `lyrics_<stamp>.txt`. `GET /api/soundlab/music/engines` also reports ACE Music readiness; `GET /api/soundlab/music/acemusic` returns `sound models status acemusic` (cached 30 s).
+
+API prefix: `/api/soundlab/`
+
 ### 👁 Monitor (from `monitor-cli`)
 
 If `monitor-cli` is installed, a **Monitor** tab appears automatically, showing trigger logs, running status, and diagnostics. See `monitor-cli/README.md` for details.
@@ -174,7 +186,8 @@ webux-cli/
 └── webux/               # Tab plugins (registered via pyproject.toml entry points)
     ├── fileviewer/      # 📁 Files tab — read/write/search config & workdir files
     ├── yt_poster/       # 📤 YT Poster tab — batch post YouTube comments/videos
-    └── skill_runner/    # ▶ Plan Editor tab — load run.yaml plans, edit skill files
+    ├── skill_runner/    # ▶ Plan Editor tab — load run.yaml plans, edit skill files
+    └── soundlab/        # 🎧 Sound Lab tab — TTS test bench, music jobs, lipsync
 ```
 
 **Plugin discovery**: `pyproject.toml` `[project.entry-points."fast_market.webux_plugins"]`. Each entry point must export `register(config: dict) -> WebuxPluginManifest`.

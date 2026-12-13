@@ -23,7 +23,7 @@ def resolve_music_engine(
 
     Order: ``--engine`` → ``default_music_engine`` → ``default_engine`` (only
     when it is a music engine, so a TTS default like ``kokoro`` is ignored) →
-    ``acestep`` → the first available music engine.
+    ``acemusic`` → the first available music engine.
     """
     if explicit:
         if explicit not in available:
@@ -36,7 +36,7 @@ def resolve_music_engine(
     for candidate in (
         config.get("default_music_engine"),
         config.get("default_engine"),
-        "acestep",
+        "acemusic",
     ):
         if candidate and candidate in available:
             return candidate

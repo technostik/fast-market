@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import re
 import shutil
 import time
@@ -11,7 +13,10 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from common.core.config import load_common_config, load_tool_config
+from common.core.paths import get_tool_cache_dir
+from common.core.profile import resolve_profile
 from core.security import _assert_path_safe
+from webux.soundlab import music
 
 router = APIRouter()
 
@@ -74,7 +79,9 @@ def _record_log(entry: dict, ok: bool, log: str) -> None:
 
 
 def _is_busy() -> bool:
-    return bool(_jobs)
+    # Shared with the hub's toolbar lock: TTS, lipsync and music jobs all hold the
+    # GPU, so the profile switcher must stay disabled while any of them runs.
+    return bool(_jobs) or music.is_busy()
 
 
 class GenerateRequest(BaseModel):
@@ -91,12 +98,18 @@ class GenerateRequest(BaseModel):
 # ── Introspection API ────────────────────────────────────────────────────────
 
 
-@router.get("/engines")
-async def engines():
-    """Available TTS engines (parsed from `sound speak --help`) + profile config."""
+def _sound_config() -> dict:
+    try:
+        return load_tool_config("sound")
+    except Exception:
+        return {}  # unfiled profile config: the CLI holds its own defaults
+
+
+async def _cli_choices(argv: list[str], label: str) -> list[str]:
+    """Engine names parsed from a CLI command's `--engine [...]` help line."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            _sound(), "speak", "--help",
+            *argv, "--help",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -107,18 +120,21 @@ async def engines():
                 detail=(stderr.decode(errors="replace") or f"exit {proc.returncode}")[-500:],
             )
     except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="sound speak --help timed out")
+        raise HTTPException(status_code=504, detail=f"{label} --help timed out")
     match = _ENGINE_LINE_RE.search(_ANSI_RE.sub("", stdout.decode(errors="replace")))
     if not match:
-        raise HTTPException(status_code=500, detail="Could not parse engine choices from 'sound speak --help'")
-    names = [e for e in match.group(1).split("|") if e]
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not parse engine choices from '{label} --help'",
+        )
+    return [e for e in match.group(1).split("|") if e]
 
-    cfg: dict = {}
-    try:
-        cfg = load_tool_config("sound")
-    except Exception:
-        pass  # unfiled profile config: the CLI holds its own defaults
-    return {"engines": names, "config": cfg}
+
+@router.get("/engines")
+async def engines():
+    """Available TTS engines (parsed from `sound speak --help`) + profile config."""
+    names = await _cli_choices([_sound(), "speak"], "sound speak")
+    return {"engines": names, "config": _sound_config()}
 
 
 # ── Generation API ───────────────────────────────────────────────────────────
@@ -352,3 +368,183 @@ async def lipsync(req: LipsyncRequest):
         "job_id": job_id,
         "log": entry["log"],
     }
+
+# ── Music API ────────────────────────────────────────────────────────────────
+
+
+class MusicRequest(BaseModel):
+    engine: str
+    prompt: str
+    lyrics: str = ""
+    duration: float | None = None
+    seed: int | None = None
+    instrumental: bool = False
+    profile: str = ""
+
+
+def _acemusic_readiness(cfg: dict) -> dict:
+    """Cheap "can ACE Music run" check, without spawning the model stack.
+
+    The authoritative report is `GET /music/acemusic` (`sound models status`);
+    this one only stats the venv and the weights, so the page can warn *before*
+    a user waits twenty minutes for a run that had no model to load.
+    """
+    section = cfg.get("acemusic") or {}
+    default_venv = Path.home() / ".venvs" / "fast-market-acemusic"
+    default_python = (
+        default_venv / "Scripts" / "python.exe"
+        if os.name == "nt"
+        else default_venv / "bin" / "python"
+    )
+    python = Path(section.get("python") or default_python).expanduser()
+    models = Path(
+        section.get("models") or get_tool_cache_dir("sound") / "acemusic" / "models"
+    ).expanduser()
+
+    missing: list[str] = []
+    if not python.is_file():
+        missing.append("inference environment")
+    if not any(
+        (models / folder / "config.json").is_file()
+        for folder in ("lm-int4", "lm-int8", "lm")
+    ):
+        missing.append("language model")
+    for folder in ("dit", "decoder"):
+        if not (models / folder / "config.json").is_file():
+            missing.append(f"{folder} weights")
+
+    return {
+        "ready": not missing,
+        "missing": missing,
+        "python": str(python),
+        "models": str(models),
+        "command": "sound models download acemusic --install",
+        "timeout": section.get("timeout") or 1800,
+        "precision": section.get("precision") or "auto",
+        "staged": section.get("staged", "auto"),
+    }
+
+
+_ACE_DETAIL_TTL = 30.0
+_ACE_DETAIL: dict = {"ts": 0.0, "data": None}
+
+
+@router.get("/music/engines")
+async def music_engines():
+    """Available music engines (parsed from `sound music --help`) + config."""
+    names = await _cli_choices([_sound(), "music"], "sound music")
+    cfg = _sound_config()
+    payload: dict = {
+        "engines": names,
+        "config": cfg,
+        "default": cfg.get("default_music_engine") or "acemusic",
+    }
+    if "acemusic" in names:
+        payload["acemusic"] = _acemusic_readiness(cfg)
+    return payload
+
+
+@router.get("/music/acemusic")
+async def acemusic_detail():
+    """Full `sound models status acemusic` report, cached for 30 seconds."""
+    now = time.time()
+    if _ACE_DETAIL["data"] is not None and now - _ACE_DETAIL["ts"] < _ACE_DETAIL_TTL:
+        return _ACE_DETAIL["data"]
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _sound(), "models", "status", "acemusic", "--format", "json",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="sound models status timed out")
+    except FileNotFoundError:
+        raise HTTPException(status_code=500, detail="sound CLI not found in PATH")
+
+    text = stdout.decode(errors="replace").strip()
+    if proc.returncode != 0:
+        raise HTTPException(
+            status_code=500,
+            detail=(stderr.decode(errors="replace").strip() or f"exit {proc.returncode}")[-800:],
+        )
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=500, detail="unreadable `sound models status` output")
+
+    _ACE_DETAIL.update(ts=now, data=data)
+    return data
+
+
+@router.post("/music")
+async def music_generate(req: MusicRequest):
+    """Start a music job; the page polls /music/status/<job_id>.
+
+    A two-to-twenty minute ACE Music run cannot be one HTTP request, and the GPU
+    takes one model at a time, so this shares the TTS/lipsync busy guard.
+    """
+    prompt = (req.prompt or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="prompt is required")
+    if req.duration is not None and not 3 <= float(req.duration) <= 600:
+        raise HTTPException(
+            status_code=400, detail="duration must be between 3 and 600 seconds"
+        )
+    if _is_busy():
+        raise HTTPException(
+            status_code=409,
+            detail="A generation is already running — this GPU runs one model at a time",
+        )
+
+    out_dir = _workdir() / "soundlab"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    slug = re.sub(r"[^a-z0-9]+", "-", req.engine.lower()).strip("-") or "music"
+    output = out_dir / f"music_{slug}_{stamp}.wav"
+
+    lyrics = "" if req.instrumental else (req.lyrics or "").strip()
+    lyrics_path = None
+    if lyrics:
+        lyrics_path = out_dir / f"lyrics_{stamp}.txt"
+        lyrics_path.write_text(lyrics, encoding="utf-8")
+
+    job = music.run_music(
+        sound=_sound(),
+        prompt=prompt,
+        engine=req.engine,
+        output=output,
+        duration=req.duration,
+        seed=req.seed,
+        lyrics_path=lyrics_path,
+        profile=req.profile or resolve_profile(),
+        record=_record_log,
+    )
+    return {
+        "job_id": job.job_id,
+        "output": str(output),
+        "eta_seconds": job.eta_seconds,
+        "timeout": job.timeout,
+        "instrumental": job.instrumental,
+    }
+
+
+@router.get("/music/status/{job_id}")
+async def music_status(job_id: str):
+    job = music.get(job_id)
+    if job is None:
+        # Terminal answer so a page never polls a 404 forever after a restart.
+        return {
+            "job_id": job_id,
+            "status": "done",
+            "gone": True,
+            "error": "server restarted before this job finished",
+            "log": "",
+        }
+    return job.to_dict()
+
+
+@router.get("/music/recent")
+async def music_recent(limit: int = Query(8, ge=1, le=20)):
+    return {"jobs": music.recent(limit)}

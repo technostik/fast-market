@@ -48,6 +48,17 @@
     #lipStatus { min-height:20px; font-size:13px; }
     #lipStatus.err { color:var(--danger,#f66); }
     #lipStatus.ok { color:var(--success,#7c7); }
+    #mLog {
+      background:var(--bg); color:var(--text-dim); border:1px solid var(--border);
+      border-radius:4px; padding:10px; margin-top:10px; max-height:220px; overflow:auto;
+      font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+      font-size:11px; line-height:1.45; white-space:pre-wrap; word-break:break-word;
+    }
+    #mProgress { flex:1; height:6px; accent-color:var(--accent); }
+    #mStatus.err, #mNote.warn { color:var(--danger,#f66); }
+    #mStatus.ok { color:var(--success,#7c7); }
+    #mNote { font-size:12px; margin-top:6px; }
+    #mNote.ok { color:var(--text-dim); }
   </style>
 </head>
 <body>
@@ -79,6 +90,56 @@
       </div>
       <audio id="player" controls preload="none"></audio>
     </div>
+  </div>
+
+  <div class="card" id="musicCard">
+    <div class="row" style="justify-content:space-between">
+      <strong>🎵 Music</strong>
+      <span id="mEngineHS" class="lang"></span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label style="flex:1;min-width:200px">Engine
+        <select id="mEngine"><option value="">loading…</option></select>
+      </label>
+      <label style="min-width:110px">Duration (s)
+        <input id="mDuration" type="number" min="3" max="600" step="5" value="30">
+      </label>
+      <label style="min-width:110px">Seed
+        <input id="mSeed" type="number" placeholder="random">
+      </label>
+      <label style="flex-direction:row;align-items:center;gap:6px;margin-top:14px">
+        <input type="checkbox" id="mInstrumental" checked> instrumental
+      </label>
+    </div>
+    <div class="row" id="mDurChips" style="margin-top:8px"></div>
+    <div class="row" id="mPresets" style="margin-top:8px"></div>
+    <div class="grid" style="margin-top:8px">
+      <label>Prompt / caption
+        <textarea id="mPrompt" style="min-height:70px" placeholder="warm jazz piano trio, brushed drums, upright bass, 92 bpm"></textarea>
+      </label>
+      <label>Lyrics (checkbox off to sing)
+        <textarea id="mLyrics" style="min-height:70px" placeholder="[Verse]&#10;line one…" disabled></textarea>
+      </label>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="mGo">Generate music</button>
+      <span id="mStatus"></span>
+    </div>
+    <div id="mNote" class="hidden"></div>
+    <div class="row" style="margin-top:8px">
+      <progress id="mProgress" value="0" max="1"></progress>
+      <span id="mEta" class="lang"></span>
+    </div>
+    <div id="mPlayerBox" class="card" style="display:none;margin:12px 0 0">
+      <div class="row" style="justify-content:space-between">
+        <strong id="mTitle"></strong>
+        <span id="mMeta" class="lang"></span>
+      </div>
+      <audio id="mPlayer" controls preload="none"></audio>
+    </div>
+    <pre id="mLog" class="hidden">No music run yet.</pre>
+    <div id="mHistory" style="margin-top:8px"></div>
+    <div class="hint">ACE Music renders roughly 6× realtime on an 8 GB card: 30 s ≈ 3 min, 180 s ≈ 18 min, and the model may return a longer song than the duration you ask for. The job runs in the background — you can leave the tab and come back, the song stays in the list.</div>
   </div>
 
   <div class="card" id="lipsyncCard">
@@ -145,6 +206,12 @@ async function init() {
   $('go').onclick = generate;
   $('reload').onclick = loadEngines;
   $('engine').onchange = () => { ENGINE = $('engine').value; renderParams(); };
+  $('mGo').onclick = musicGenerate;
+  $('mEngine').onchange = () => { MENGINE = $('mEngine').value; renderMusicParams(true); saveMusicForm(); };
+  $('mInstrumental').onchange = () => { setInstrumental($('mInstrumental').checked); saveMusicForm(); };
+  $('mDuration').oninput = updateMusicEstimate;
+  ['mPrompt', 'mLyrics', 'mSeed', 'mDuration'].forEach(id => { $(id).onchange = saveMusicForm; });
+  await loadMusicEngines();
   renderPresets();
   restoreForm();
   try {
@@ -253,7 +320,7 @@ async function generate() {
     st.textContent = 'Generation failed: ' + e.message; st.className = 'err';
     await refreshLogOnError();
   } finally {
-    $('go').disabled = false;
+    if (!GPU_BUSY) $('go').disabled = false;
   }
 }
 
@@ -333,7 +400,7 @@ function setLipAudio(path, engine, text) {
 }
 
 function updateLipGo() {
-  $('lipGo').disabled = !(LIP_AUDIO && LIP_IMAGE);
+  $('lipGo').disabled = GPU_BUSY || !(LIP_AUDIO && LIP_IMAGE);
 }
 
 function lipStatus(msg, cls) {
@@ -392,6 +459,279 @@ $('lipLogBtn').onclick = () => { $('logCard').open = true; };
 $('lipPlayer').onerror = () => {
   $('lipMeta').textContent += '  —  the browser could not decode this video; its codec may not be supported';
 };
+
+/* ── music ───────────────────────────────────────────────────────────────── */
+let MENGINE = '';
+let MACE = null;
+let MJOB = null;
+let MPOLL = null;
+let GPU_BUSY = false;
+let MRECENT = [];
+
+const MPRESETS = [
+  { id:'lofi', label:'lofi', duration:30,
+    prompt:'warm lofi hip hop, dusty vinyl crackle, soft piano chords, mellow drums, 80 bpm' },
+  { id:'jazz', label:'jazz trio', duration:30,
+    prompt:'warm jazz piano trio, brushed drums, upright bass walking line, intimate club, 92 bpm' },
+  { id:'synth', label:'synthwave', duration:30,
+    prompt:'dark synthwave, analog bass arpeggio, gated reverb drums, neon night drive, 108 bpm' },
+  { id:'epic', label:'orchestral', duration:45,
+    prompt:'cinematic orchestral, epic strings and brass, taiko drums, rising tension, wide stereo' },
+  { id:'vocal', label:'vocal (EN)', duration:30,
+    prompt:'modern pop ballad, piano and warm pads, soft male vocal, 84 bpm',
+    instrumental:false,
+    lyrics:'[Verse]\nMidnight on the avenue, the city starts to breathe\nNeon on the wet asphalt, a song I can believe\n\n[Chorus]\nAnd the lights go down, and the night comes alive\nMidnight on the avenue, that is where I arrive\n' },
+];
+
+function fmtSeconds(total) {
+  const s = Math.max(0, Math.round(total || 0));
+  const m = Math.floor(s / 60);
+  return m ? `${m}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`;
+}
+
+async function loadMusicEngines() {
+  const st = $('mStatus');
+  try {
+    const r = await fetch('api/soundlab/music/engines');
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.status);
+    window._MCFG = d.config || {};
+    MACE = d.acemusic || null;
+    $('mEngine').innerHTML = d.engines.map(e => `<option>${e}</option>`).join('');
+    if (d.engines.includes(d.default)) $('mEngine').value = d.default;
+    MENGINE = $('mEngine').value;
+    $('mEngineHS').textContent = 'default: ' + (d.default || '?');
+    renderMusicPresets();
+    renderMusicParams(true);
+    restoreMusicForm();
+    await loadMusicRecent();
+  } catch (e) {
+    st.textContent = 'Music engines failed: ' + e.message; st.className = 'err';
+  }
+}
+
+function renderMusicParams(setDefaultDuration) {
+  const cfg = (window._MCFG || {})[MENGINE] || {};
+  if (setDefaultDuration) $('mDuration').value = cfg.duration || 30;
+  renderAceNote();
+  updateMusicEstimate();
+}
+
+function renderAceNote() {
+  const n = $('mNote');
+  if (MENGINE !== 'acemusic' || !MACE) { n.className = 'hidden'; n.textContent = ''; return; }
+  if (MACE.ready) {
+    n.className = 'ok';
+    n.textContent = `ACE Music ready — precision ${MACE.precision}, staged ${MACE.staged}, timeout ${MACE.timeout}s`;
+  } else {
+    n.className = 'warn';
+    n.textContent = `ACE Music cannot run yet — missing ${MACE.missing.join(', ')}. Run: ${MACE.command}`;
+  }
+}
+
+function updateMusicEstimate() {
+  if (MJOB) return;
+  const dur = parseFloat($('mDuration').value) || 0;
+  $('mEta').textContent = (MENGINE === 'acemusic' && dur) ? `~${fmtSeconds(dur * 6 + 60)} estimated` : '';
+}
+
+function renderMusicPresets() {
+  $('mDurChips').innerHTML = [15, 30, 60, 120].map(d => `<button class="chip mdur" data-d="${d}">${d}s</button>`).join('');
+  $('mDurChips').onclick = ev => {
+    const b = ev.target.closest('button[data-d]'); if (!b) return;
+    $('mDuration').value = b.dataset.d;
+    updateMusicEstimate(); saveMusicForm();
+  };
+  $('mPresets').innerHTML = MPRESETS.map(p => `<button class="chip mpreset" data-id="${p.id}">${p.label}</button>`).join('');
+  $('mPresets').onclick = ev => {
+    const b = ev.target.closest('button[data-id]'); if (!b) return;
+    const p = MPRESETS.find(x => x.id === b.dataset.id); if (!p) return;
+    $('mPrompt').value = p.prompt;
+    if (p.duration) $('mDuration').value = p.duration;
+    if (p.lyrics) { $('mLyrics').value = p.lyrics; setInstrumental(false); }
+    updateMusicEstimate(); saveMusicForm();
+  };
+}
+
+function setInstrumental(on) {
+  $('mInstrumental').checked = on;
+  $('mLyrics').disabled = on;
+}
+
+async function musicGenerate() {
+  const st = $('mStatus');
+  const prompt = $('mPrompt').value.trim();
+  if (!MENGINE) { st.textContent = 'No music engine selected.'; st.className = 'err'; return; }
+  if (!prompt) { st.textContent = 'Describe the music first (or click a preset).'; st.className = 'err'; return; }
+  if (MENGINE === 'acemusic' && MACE && !MACE.ready) {
+    st.textContent = 'ACE Music is missing its weights or environment: ' + MACE.command;
+    st.className = 'err'; return;
+  }
+
+  const body = { engine: MENGINE, prompt, instrumental: $('mInstrumental').checked };
+  const dur = parseFloat($('mDuration').value);
+  if (!isNaN(dur)) body.duration = dur;
+  const seed = $('mSeed').value.trim();
+  if (seed) body.seed = parseInt(seed, 10);
+  if (!body.instrumental) {
+    const lyrics = $('mLyrics').value.trim();
+    if (lyrics) body.lyrics = lyrics;
+  }
+
+  setGpuBusy(true);
+  clearTimeout(MPOLL);
+  MJOB = null;
+  st.textContent = 'Starting…'; st.className = '';
+  $('mLog').className = '';
+  $('mLog').textContent = 'Starting ' + MENGINE + '…';
+  $('mProgress').value = 0;
+  try {
+    const r = await fetch('api/soundlab/music', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.status);
+    MJOB = { id: d.job_id, startedAt: Date.now() / 1000, eta: d.eta_seconds };
+    $('mEta').textContent = d.eta_seconds ? `~${fmtSeconds(d.eta_seconds)} estimated` : '';
+    $('mProgress').max = d.eta_seconds || 1;
+    saveMusicForm();
+    pollMusic();
+  } catch (e) {
+    st.textContent = 'Music failed: ' + e.message; st.className = 'err';
+    setGpuBusy(false);
+  }
+}
+
+async function pollMusic() {
+  if (!MJOB) return;
+  clearTimeout(MPOLL);
+  try {
+    const r = await fetch('api/soundlab/music/status/' + encodeURIComponent(MJOB.id));
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.status);
+    const elapsed = Math.round(d.elapsed != null ? d.elapsed : Date.now() / 1000 - MJOB.startedAt);
+    if (d.log) {
+      $('mLog').textContent = d.log;
+      $('mLog').scrollTop = $('mLog').scrollHeight;
+    }
+    if (d.status === 'running') {
+      const eta = d.eta_seconds || MJOB.eta;
+      $('mStatus').textContent = `Rendering ${fmtSeconds(elapsed)}${eta ? ' / ~' + fmtSeconds(eta) : ''} — ${d.engine}`;
+      $('mStatus').className = '';
+      if (eta) { $('mProgress').max = eta; $('mProgress').value = Math.min(elapsed, eta); }
+      $('mEta').textContent = eta ? `~${fmtSeconds(eta)} estimated` : '';
+      MPOLL = setTimeout(pollMusic, 2000);
+      return;
+    }
+    finishMusicJob(d);
+  } catch (e) {
+    $('mStatus').textContent = 'Status check failed: ' + e.message + ' — retrying';
+    $('mStatus').className = 'err';
+    MPOLL = setTimeout(pollMusic, 4000);
+  }
+}
+
+function finishMusicJob(d) {
+  const st = $('mStatus');
+  if (d.status === 'done' && !d.gone) {
+    st.textContent = `Done in ${fmtSeconds(d.elapsed)}.`; st.className = 'ok';
+    $('mProgress').value = $('mProgress').max;
+    playMusic(d.output, d.engine, d.prompt, d.duration_seconds, d.seed);
+    showLog(d.log, `music:${d.engine} · ok · ${new Date((d.end_time || Date.now() / 1000) * 1000).toLocaleTimeString()}`);
+  } else {
+    st.textContent = 'Music failed: ' + (d.error || d.status); st.className = 'err';
+    showLog(d.log || d.error || '', `music:${d.engine} · failed`);
+    refreshLogOnError();
+  }
+  MJOB = null;
+  setGpuBusy(false);
+  loadMusicRecent();
+}
+
+function playMusic(path, engine, prompt, seconds, seed) {
+  $('mPlayerBox').style.display = 'block';
+  $('mTitle').textContent = `🎵 ${engine}`;
+  const bits = [];
+  if (seconds) bits.push(fmtSeconds(seconds));
+  if (seed != null) bits.push('seed ' + seed);
+  bits.push(String(prompt || '').slice(0, 60) + (String(prompt || '').length > 60 ? '…' : ''));
+  $('mMeta').textContent = bits.filter(Boolean).join(' · ');
+  $('mPlayer').src = `api/soundlab/preview?path=${encodeURIComponent(path)}`;
+  $('mPlayer').play().catch(() => {});
+}
+
+async function loadMusicRecent() {
+  try {
+    const r = await fetch('api/soundlab/music/recent');
+    if (!r.ok) return;
+    const d = await r.json();
+    MRECENT = d.jobs || [];
+    renderMusicRecent();
+    // Adopt a render that outlived the page: reloading must not orphan a job
+    // that is still using the GPU.
+    const running = MRECENT.find(j => j.status === 'running');
+    if (running && !MJOB) {
+      MJOB = { id: running.job_id, startedAt: running.start_time, eta: running.eta_seconds };
+      setGpuBusy(true);
+      pollMusic();
+    }
+  } catch {}
+}
+
+function renderMusicRecent() {
+  const rows = MRECENT.map((j, i) => {
+    if (j.status === 'running') {
+      return `<div class="row" style="margin-bottom:6px"><span class="lang">⏳ ${j.engine} · ${fmtSeconds(j.elapsed)} — ${String(j.prompt).slice(0, 50)}</span></div>`;
+    }
+    const label = j.status === 'done'
+      ? `${j.engine} · ${fmtSeconds(j.duration_seconds || j.duration || 0)} · ${String(j.prompt).slice(0, 50)}`
+      : `${j.engine} · failed · ${String(j.error || '').slice(0, 70)}`;
+    const play = j.status === 'done'
+      ? `<button class="chip mplay" data-i="${i}">Play</button>` : '';
+    const log = `<button class="chip mlog" data-i="${i}">Log</button>`;
+    return `<div class="row" style="margin-bottom:6px">${play}<span class="lang">${label}</span>${log}</div>`;
+  });
+  $('mHistory').innerHTML = rows.join('') || '<span class="lang">no songs yet</span>';
+  $('mHistory').onclick = ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    const j = MRECENT[Number(b.dataset.i)]; if (!j) return;
+    if (b.classList.contains('mplay')) playMusic(j.output, j.engine, j.prompt, j.duration_seconds, j.seed);
+    if (b.classList.contains('mlog')) { $('logCard').open = true; showLog(j.log, `music:${j.engine} · ${new Date((j.start_time || 0) * 1000).toLocaleTimeString()}`); }
+  };
+}
+
+function setGpuBusy(busy) {
+  GPU_BUSY = busy;
+  $('go').disabled = busy;
+  $('mGo').disabled = busy;
+  if (busy) $('lipGo').disabled = true; else updateLipGo();
+}
+
+function saveMusicForm() {
+  localStorage.setItem('soundlab_music', JSON.stringify({
+    engine: $('mEngine').value, prompt: $('mPrompt').value, lyrics: $('mLyrics').value,
+    duration: $('mDuration').value, seed: $('mSeed').value,
+    instrumental: $('mInstrumental').checked,
+  }));
+}
+
+function restoreMusicForm() {
+  try {
+    const v = JSON.parse(localStorage.getItem('soundlab_music') || 'null');
+    if (!v) return;
+    if (v.engine && [...$('mEngine').options].some(o => o.value === v.engine)) {
+      $('mEngine').value = v.engine; MENGINE = v.engine;
+    }
+    $('mPrompt').value = v.prompt || '';
+    $('mLyrics').value = v.lyrics || '';
+    $('mSeed').value = v.seed || '';
+    if (v.duration) $('mDuration').value = v.duration;
+    setInstrumental(v.instrumental !== false);
+    renderAceNote();
+    updateMusicEstimate();
+  } catch {}
+}
+
 
 /* ── form persistence (localStorage; engine config is server-side anyway) ─ */
 function saveForm() {

@@ -10,13 +10,17 @@ cd sound-agent
 pip install -e .
 
 # Install with all engines
-pip install -e ".[kokoro,qwen3,csm,chatterbox,acestep,musicgen,transcribe,dev]"
+pip install -e ".[kokoro,qwen3,csm,chatterbox,acestep,acemusic,musicgen,transcribe,dev]"
 
 # Install with only specific engines
 pip install -e ".[kokoro]"       # just kokoro TTS
 pip install -e ".[acestep]"      # just ACE-Step 1.5 music generation
 pip install -e ".[musicgen]"     # just MusicGen music generation
 ```
+
+ACE Music v1 Flash is the exception: its inference stack (`torch>=2.14`, `transformers>=5.20`,
+CUDA vLLM, Python 3.12) cannot share this environment. It runs in its own venv, created by
+`sound models download acemusic --install` — see [ACE Music v1 Flash](#ace-music-v1-flash).
 
 ### Prerequisites
 
@@ -38,7 +42,7 @@ Configuration is stored in XDG-compliant paths under the `fast-market` namespace
 # ~/.config/fast-market/sound/config.yaml
 
 default_engine: kokoro
-default_music_engine: acestep
+default_music_engine: acemusic
 
 kokoro:
   voice: am_michael*0.7,am_fenrir*0.3   # weighted voice mix
@@ -71,6 +75,19 @@ acestep:
 musicgen:
   model: facebook/musicgen-medium
   duration: 5.0
+
+acemusic:                  # ACE Music v1 Flash — own venv, 8 GB of weights
+  python: null             # default: ~/.venvs/fast-market-acemusic/bin/python
+  build_python: null       # interpreter that builds the venv (default: this CLI's, never conda)
+  models: null             # default: <cache>/sound/acemusic/models
+  sessions: null           # default: <cache>/sound/acemusic/sessions
+  precision: auto          # auto|int4|int8|bf16 (auto: int4 <12 GB VRAM, int8 <22, else bf16)
+  lm_backend: vllm         # vllm|transformers|nanovllm
+  staged: auto             # auto|true|false (auto: true below 10 GB VRAM)
+  duration: 180.0          # seconds (capped at 600)
+  timeout: 1800            # per-song subprocess cap
+  keep_sessions: true      # keep the session's music.wav after reading it
+  extra: []                # extra `acemusic.generate` flags
 
 transcribe:
   model: medium            # faster-whisper size for local/modal
@@ -168,6 +185,10 @@ sound speak "こんにちは" -L ja
 | `sound music "upbeat electronic" -d 10` | Music with custom duration |
 | `sound music "pop anthem" --lyrics "[Verse]\n..."` | Vocal track with lyrics |
 | `sound music "ambient" -e musicgen -d 10` | MusicGen instead of the default engine |
+| `sound models download acemusic --install` | Build the ACE Music venv and download its weights (8 GB) |
+| `sound models download acemusic --dry-run` | Show what the download would fetch, without fetching |
+| `sound models status acemusic` | Venv, versions, weight sizes, resolved precision/staged |
+| `sound music "jazz trio" -e acemusic -d 30` | ACE Music v1 Flash song |
 | `sound prosody speech.wav` | Analyze prosody, print a global 0-100 score |
 | `sound prosody clip.mp4 --format json` | Prosody analysis of a video's audio track |
 | `sound charisma speech.wav` | Estimate vocal charisma, print a global 0-100 score |
@@ -221,8 +242,8 @@ Generate music from a text prompt. PROMPT describes the music (style, instrument
 
 | Option | Short | Description |
 |--------|-------|-------------|
-| `--engine` | `-e` | Music engine: `acestep` (default) or `musicgen` |
-| `--duration` | `-d` | Duration in seconds, default per engine (`acestep`: 30, `musicgen`: 5) |
+| `--engine` | `-e` | Music engine: `acemusic` (default), `acestep` or `musicgen` |
+| `--duration` | `-d` | Duration in seconds, default per engine (`acestep`: 30, `acemusic`: 180, `musicgen`: 5) |
 | `--lyrics` | `-l` | Lyrics to sing, with section tags like `[Verse]` / `[Chorus]` |
 | `--lyrics-file` | — | Read lyrics from a file |
 | `--instrumental` | `-i` | Force `[Instrumental]` (default when no lyrics are given) |
@@ -230,7 +251,7 @@ Generate music from a text prompt. PROMPT describes the music (style, instrument
 | `--output` | `-o` | Output path (default: workdir/music\_\<timestamp\>.wav) |
 | `--format` | `-F` | Output format: `json` or `text` |
 
-Engine choice order: `--engine` → `default_music_engine` → `default_engine` (only when it is a music engine) → `acestep`.
+Engine choice order: `--engine` → `default_music_engine` → `default_engine` (only when it is a music engine) → `acemusic`.
 
 **Examples:**
 ```bash
@@ -238,7 +259,32 @@ sound music "warm lofi piano, dusty vinyl, 80 bpm"
 sound music "dark synthwave, analog bass" -d 45 -S 42
 sound music "acoustic pop" --lyrics-file lyrics.txt -d 60
 sound music "cinematic strings" -i -o intro.wav
+sound music "warm jazz piano trio" -e acemusic -d 30
 ```
+
+### `sound models <download|status> [ENGINE]`
+
+Weights and isolated runtime for engines that ship their own model set. Only `acemusic`
+needs this today — `acestep` and `musicgen` still download themselves on first use.
+
+```bash
+sound models download acemusic --install   # venv + 8 GB of weights
+sound models download acemusic --dry-run   # sizes per folder, nothing downloaded
+sound models status acemusic               # venv, version, weights, resolved launch
+```
+
+| Option | Description |
+|--------|-------------|
+| `--precision` | `auto` (default), `int4`, `int8` or `bf16` — which language-model weights to fetch |
+| `--source` | `huggingface` (default) or `modelscope` |
+| `--models` | Destination folder, persisted to `acemusic.models` |
+| `--revision` | Hub revision to download |
+| `--with-drafter` | Also fetch the 2.9 GB DSpark draft model (unused by the vLLM setup) |
+| `--dry-run` | Print per-folder hub/local sizes, download nothing |
+| `--install` | Build the isolated inference environment first (`uv` + the pinned release) |
+
+`status --format json` reports the same information for scripts. Missing weights or a
+missing venv are reported with the command that fixes them, never downloaded silently.
 
 ### `sound prosody <FILE>`
 
@@ -371,6 +417,19 @@ sound transcribe speech.wav --modal --format json
 - **Hardware**: GPU recommended
 - **Install**: `pip install sound-agent[musicgen]`
 
+### ACE Music v1 Flash
+- **Upstream**: [ACE-Music/ACE-Music-V1-Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash) — a looped Qwen3.5-2B language model writes music tokens, a 2B DiT and a convolutional decoder turn them into 48 kHz stereo audio
+- **Model**: `ACE-Music/ACE-Music-V1-Flash` on Hugging Face (INT4 LM + DiT + decoder ≈ 8 GB; the whole repository is ~26 GB)
+- **Generation**: whole songs with vocals and lyrics; instrumental when no lyrics are given
+- **Duration is a hint**: the model plans the arrangement itself, so `--duration 12` can come back as a 45 s song (a measured run: 87 s of model loading, then 129 s of generation). The CLI's `duration_secs` reports the file's real length — trust that, not the request
+- **Not in-process**: needs `torch>=2.14`, `transformers>=5.20`, CUDA vLLM and Python ≥3.12, none of which fit this environment. `sound` runs `python -m acemusic.generate` in an isolated venv (`~/.venvs/fast-market-acemusic`) and reads the session's `music.wav`, so the two stacks never share a `site-packages`.
+- **Setup**: `sound models download acemusic --install` (clones the pinned `v0.1.2` source, runs `uv sync --locked` for the venv, then downloads the weights). Drop `--install` to only fetch weights into an environment you manage yourself via `acemusic.python`.
+- **Inspect**: `sound models status acemusic` reports the venv, the installed version, the weights and the resolved launch (`precision`, `staged`, `lm_backend`)
+- **Hardware**: an 8 GB card is the documented floor — `precision: auto` selects the INT4 LM there and `staged: auto` unloads it before the audio models start (one model set in memory, no streaming overlap). Expect minutes per song, not seconds.
+- **Licence**: the code is Apache-2.0; the **weights** are under the ACE Music v1 Flash Community License — check it before commercial use
+- **Failures are loud**: a missing venv or model directory names the exact `sound models download` command to run
+- **Troubleshooting**: every run keeps its logs in `<sessions>/<id>/logs/`. vLLM failing with `Free memory on device cuda:0 (...) is less than desired GPU memory utilization` means another process holds the card — free it, or shrink vLLM's share through `acemusic.extra: ["--gpu-memory-utilization", "0.2"]` (the 8 GB staged path needs most of the card for the DiT anyway). `GLIBCXX_3.4.32 not found` while a flashinfer `.so` loads means the venv was built on a conda interpreter: rerun `sound models download acemusic --install` (it rebuilds the venv when the recorded interpreter changed) or set `acemusic.build_python`.
+
 ## Shell Completion
 
 Shell completion (tab-completing engines, options, flags) is supported via Click's native completion.
@@ -427,12 +486,14 @@ sound-cli/
 │   ├── kokoro/            # Kokoro TTS engine
 │   ├── qwen3/             # Qwen3-TTS voice design engine
 │   ├── acestep/           # ACE-Step 1.5 music engine (diffusers)
+│   ├── acemusic/          # ACE Music v1 Flash music engine (isolated venv, subprocess)
 │   └── musicgen/          # MusicGen music engine
 ├── commands/              # CLI commands
 │   ├── base.py            # CommandManifest
 │   ├── helpers.py         # build_engine()
 │   ├── speak/             # sound speak command
 │   ├── music/             # sound music command
+│   ├── models/            # sound models command (weights + isolated runtime)
 │   ├── prosody/           # sound prosody command (analysis.py + register.py)
 │   ├── charisma/          # sound charisma command (analysis.py + register.py)
 │   ├── segment/           # sound segment command (transcribe + scene cutting)
@@ -455,6 +516,8 @@ sound-cli/
 - `kokoro>=0.9` - Kokoro TTS (lightweight)
 - `qwen-tts>=0.1` - Qwen3-TTS VoiceDesign
 - `diffusers` + `transformers` + `accelerate` - ACE-Step 1.5 music generation (`acestep` extra)
+- `huggingface_hub` - ACE Music weight downloads (`acemusic` extra)
+- `uv` + `git` (system binaries) - build the ACE Music inference environment (`sound models download acemusic --install`)
 - `transformers` - MusicGen
 - `transcribe` extra (`faster-whisper`, `requests`, `python-dotenv`) - local faster-whisper + Groq (`whisper-large-v3-turbo`, needs `GROQ_API_KEY`) + Cloudflare (`@cf/openai/whisper-large-v3-turbo`, needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`)
 

@@ -1,7 +1,7 @@
 # sound-agent
 
 ## Purpose
-AI sound generation CLI tool with TTS (Kokoro, Qwen3-TTS, Sesame csm-1b, ResembleAI chatterbox) and music generation (ACE-Step 1.5, MusicGen). Provides a modular plugin system for multiple sound generation engines with CLI commands.
+AI sound generation CLI tool with TTS (Kokoro, Qwen3-TTS, Sesame csm-1b, ResembleAI chatterbox) and music generation (ACE-Step 1.5, ACE Music v1 Flash, MusicGen). Provides a modular plugin system for multiple sound generation engines with CLI commands.
 
 ## Architecture Overview
 
@@ -10,8 +10,8 @@ sound-cli/
 ├── sound_entry/           # CLI entry point (NOT cli/!)
 │   └── __init__.py        # Imports main from cli.main
 ├── core/                  # Core logic (models, config)
-├── plugins/               # Engine plugins (kokoro, qwen3, csm, chatterbox, acestep, musicgen)
-├── commands/              # CLI commands (speak, music, prosody, charisma, normalize-volume, segment, transcribe)
+├── plugins/               # Engine plugins (kokoro, qwen3, csm, chatterbox, acestep, acemusic, musicgen)
+├── commands/              # CLI commands (speak, music, models, prosody, charisma, normalize-volume, segment, transcribe)
 └── common/                # Symlink to shared utilities
 ```
 
@@ -39,6 +39,8 @@ sound-cli/
 | `chatterbox/register.py` | Declares chatterbox plugin to the system |
 | `acestep/plugin.py` | `AcestepPlugin` - ACE-Step 1.5 full songs via diffusers `AceStepPipeline` (in-process) |
 | `acestep/register.py` | Declares acestep plugin to the system |
+| `acemusic/plugin.py` | `AcemusicPlugin` - ACE Music v1 Flash full songs via `python -m acemusic.generate` in an isolated side venv |
+| `acemusic/register.py` | Declares acemusic plugin to the system |
 | `musicgen/plugin.py` | `MusicGenModelPlugin` - text-to-music generation |
 | `musicgen/register.py` | Declares musicgen plugin to the system |
 
@@ -50,6 +52,7 @@ sound-cli/
 | `helpers.py` | `build_engine()` - instantiates plugins from config |
 | `speak/` | `sound speak` command |
 | `music/` | `sound music` command |
+| `models/` | `sound models download|status` - weights + isolated runtime for engines that ship their own model set (`acemusic`); `acemusic.py` holds the hub/uv logic, `register.py` the CLI wiring |
 | `prosody/` | `sound prosody` command - `analysis.py` (signal processing/scoring) + `register.py` (CLI wiring) |
 | `charisma/` | `sound charisma` command - reuses `prosody.analysis` + adds intonation/voice-quality proxies |
 | `normalize_volume/` | `sound normalize-volume` command - dynamic (compressor-based) volume normalization against a cached reference level |
@@ -71,11 +74,13 @@ sound-cli/
 
 ### Music Generation
 - Accept text prompts with duration control
-- Default engine: `acestep` (ACE-Step 1.5 XL turbo via diffusers, in-process — no server/binary)
-- `acestep` sings a full song when given `--lyrics` / `--lyrics-file`, otherwise `[Instrumental]`; `musicgen` is prompt-only
-- `--seed` is supported by every engine that accepts it (`acestep`); engines absorb unknown kwargs
+- Default engine: `acemusic` (ACE Music v1 Flash, whole songs — vocals and instruments); `acestep` (ACE-Step 1.5 XL turbo via diffusers, in-process) and `musicgen` are the alternatives
+- `acestep` and `acemusic` sing a full song when given `--lyrics` / `--lyrics-file`, otherwise they are instrumental; `musicgen` is prompt-only
+- `--seed` is supported by every engine that accepts it (`acestep`, `acemusic`); engines absorb unknown kwargs
+- `acemusic` (ACE Music v1 Flash) is out-of-process: it shells out to `python -m acemusic.generate` in an isolated side venv (`~/.venvs/fast-market-acemusic`, `acemusic.python` to override), reads the session's `music.wav` and returns it at 48 kHz. It needs its weights (`ACE-Music/ACE-Music-V1-Flash`, 8 GB for INT4+dit+decoder) and that venv up front — `sound models download acemusic [--install]`; nothing auto-downloads on first use. `acemusic.staged: auto` unloads the LM before the audio models below 10 GB VRAM, `precision: auto` picks INT4 below 12 GB. Its `[Instrumental]` default is sent as empty lyrics (ACE Music's spelling), and `acemusic.extra` forwards extra `generate` flags (`--abc`, `--whole-song`)
 - Quantization and offload are resolved from `acestep.quantization` / `acestep.cpu_offload` by `resolve_quantization()` / `resolve_offload()`; `auto` = nf4 when `bitsandbytes` is importable (otherwise sequential offload below 16 GB VRAM), and the two cannot be combined
-- Engine resolution: `--engine` → `default_music_engine` → `default_engine` (only if it is a music engine) → `acestep` → first music engine (`commands/helpers.py:resolve_music_engine`)
+- `acemusic` treats `--duration` as a hint: the model plans the arrangement and can return a longer song, so the plugin returns the file as written and `duration_secs` reflects the real length (measured: 12 s requested → 45 s song, 87 s load + 129 s generation)
+- Engine resolution: `--engine` → `default_music_engine` → `default_engine` (only if it is a music engine) → `acemusic` → first music engine (`commands/helpers.py:resolve_music_engine`)
 - Save WAV output to workdir; plugins return 1-D mono or 2-D `(frames, channels)` tensors (the `soundfile.write` layout)
 
 ### Prosody Analysis
@@ -126,7 +131,7 @@ sound-cli/
 # ~/.config/fast-market/sound/config.yaml
 
 default_engine: kokoro
-default_music_engine: acestep
+default_music_engine: acemusic
 
 kokoro:
   voice: am_michael*0.7,am_fenrir*0.3
@@ -178,6 +183,19 @@ acestep:
 musicgen:
   model: facebook/musicgen-medium
   duration: 5.0
+
+acemusic:                     # ACE Music v1 Flash (out-of-process, own venv + 8 GB weights)
+  python: null                # default: ~/.venvs/fast-market-acemusic/bin/python
+  build_python: null          # interpreter that builds the venv (default: this CLI's, never conda)
+  models: null                # default: <sound cache>/acemusic/models  (lm-int4|lm-int8|lm, dit, decoder)
+  sessions: null              # default: <sound cache>/acemusic/sessions
+  precision: auto             # auto|int4|int8|bf16 — auto = int4 below 12 GB VRAM, int8 below 22, else bf16
+  lm_backend: vllm            # vllm|transformers|nanovllm (transformers ⇒ bf16 lm, no --bits)
+  staged: auto                # auto|true|false — auto = true below 10 GB VRAM (one model set loaded)
+  duration: 180.0             # seconds (capped at 600)
+  timeout: 1800               # per-song subprocess cap
+  keep_sessions: true          # keep <sessions>/<id>/music.wav after reading it
+  extra: []                   # extra `acemusic.generate` flags
 
 transcribe:
   model: medium            # faster-whisper size for local/modal
@@ -259,10 +277,14 @@ base_model.generate_voice_clone(text=user_text, ref_audio=ref_path, ref_text=REF
 | `echo "hi" \| sound speak` | Pipe text via stdin |
 | `sound speak "hello" -e qwen3 -L French` | TTS with language |
 | `sound speak "hi" --voice "am_michael" --speed 1.5` | Kokoro with options |
-| `sound music "lofi beat"` | Generate music from prompt (default engine: acestep) |
+| `sound music "lofi beat"` | Generate music from prompt (default engine: acemusic) |
 | `sound music "jazz" -d 10` | Music with custom duration |
 | `sound music "pop" --lyrics "[Verse]\n..." -S 42` | ACE-Step vocal track with lyrics and seed |
 | `sound music "ambient" -e musicgen -d 10` | Force MusicGen |
+| `sound models download acemusic --install` | Build the ACE Music venv and download its 8 GB of weights |
+| `sound models download acemusic --dry-run` | Report what the download would fetch, nothing else |
+| `sound models status acemusic` | Venv, versions, weights, resolved precision/staged |
+| `sound music "jazz trio" -e acemusic -d 30` | ACE Music song (needs the models above) |
 | `sound prosody speech.wav` | Prosody analysis with global 0-100 score |
 | `sound prosody talk.mp4 --format json` | Prosody analysis of a video's audio track |
 | `sound charisma speech.wav` | Charisma analysis with global 0-100 score |
@@ -333,6 +355,8 @@ If weights are omitted, they are normalized equally. If only some have weights, 
 - `accelerate` - model CPU offloading so ACE-Step fits consumer GPUs (optional, `acestep` extra)
 - `bitsandbytes` - nf4/int8 quantization of the ACE-Step DiT for 8 GB cards (optional, install separately)
 - `yt-dlp` - downloads a partial (first N seconds) YouTube clip for `normalize-volume set-reference <url>` (optional, `youtube` extra)
+- `huggingface_hub` - downloads the ACE Music weights for `sound models download acemusic` (optional, `acemusic` extra)
+- `uv` + `git` (system binaries) - build the ACE Music inference environment (`sound models download acemusic --install`)
 
 ### Integrations
 - Imports from `common/` (cli, core, registry)
@@ -391,6 +415,7 @@ ignores unused arg instead of wiring an engine).
 | csm | csm-1b under transformers 5.20.x produces truncated garbage audio (fixed upstream by 5.23); the `--clone` MKV/audio decoding needs `torchcodec>=0.3.0` (wav references only, or install torchcodec) | Run environments must pin `transformers>=5.23.0`. Verified under 5.23.0 (pyenv and repo venv): output transcribes back to the input text. |
 | qwen3 | qwen-tts 0.1.1 pins `transformers==4.57.3`; breaks under transformers >= 5 (Mimi refactor loses speech-tokenizer weights) | `plugins/qwen3/plugin.py` delegates generation to the side venv `~/.venvs/fast-market-qwen3` (built with `--system-site-packages` + `transformers==4.57.3`) via `plugins/qwen3/runner.py`; override with the `venv_python` key of the qwen3 config section. In-process only under transformers 4.x. |
 | chatterbox | chatterbox-tts pins `torch==2.6.0` / `transformers==5.2.0` on py<=3.12; never pip-install it into an env running other engines | `plugins/chatterbox/plugin.py` delegates to the side venv `~/.venvs/fast-market-chatterbox` (`--system-site-packages` + `pip install chatterbox-tts`) via `plugins/chatterbox/runner.py` whenever that venv python exists; override with the `venv_python` key of the chatterbox config section. In-process otherwise (no recursion: the runner sets `_SOUND_CHATTERBOX_RUNNER`). |
+| acemusic | needs `torch>=2.14`, `transformers>=5.20`, CUDA vLLM and Python >=3.12; incompatible with the rest of sound-agent. A **conda** interpreter must not build it: conda's `libstdc++` lacks `GLIBCXX_3.4.32`, so flashinfer's JIT kernels fail to load (`Failed to load dynamic shared library …/sampling.so`) while vLLM starts | `commands/models/acemusic.py:install_environment()` clones tag `v0.1.2` into `<sound cache>/acemusic/src` and runs `UV_PROJECT_ENVIRONMENT=~/.venvs/fast-market-acemusic uv sync --locked --no-dev --python <build_python> --extra pytorch --extra vllm` (upstream's own lock, not a fresh resolve). `resolve_build_python()` uses this CLI's interpreter unless `sys.base_prefix` mentions conda, then `/usr/bin/python3.12`; `acemusic.build_python` overrides. The venv is rebuilt when `pyvenv.cfg`'s `home` no longer matches. Never `--system-site-packages`: this venv must not see the host's torch/transformers. Override the runtime interpreter with `acemusic.python`. |
 
 ## Related Documentation
 
