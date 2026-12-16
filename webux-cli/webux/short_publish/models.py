@@ -85,6 +85,10 @@ class Job:
     transcript_mode: str = "normal"
     prompt_check: str = ""
     description_prefix: str = ""
+    # Per-job "Add publicity" choice: when True the profile's pub message
+    # (``short_pub_message``) opens the description and the pinned comment.
+    # The config holds the message, the item decides whether to use it.
+    do_add_pub: bool = False
     skip_upload: bool = False
     use_modal: bool = True
     do_normalize_volume: bool = False

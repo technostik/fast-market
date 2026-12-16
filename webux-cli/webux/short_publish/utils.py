@@ -117,6 +117,10 @@ def _save_meta(job) -> None:
         meta["pinned_comment_url"] = pinned_url
 
     meta["do_add_to_corpus"] = bool(getattr(job, "do_add_to_corpus", True))
+    # "Add publicity" is a per-item publish choice (the pub message itself lives
+    # in the profile config). Resume / redo post-publish / re-upload restore it
+    # from this key, so it must survive every save.
+    meta["do_add_pub"] = bool(getattr(job, "do_add_pub", False))
     # Processing options actually chosen for this run (run form / pool item).
     # Jobs that do not own those decisions (resume, redo post-publish, re-upload)
     # must keep whatever the original run recorded.

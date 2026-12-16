@@ -102,10 +102,10 @@ def _is_busy() -> bool:
     )
 
 
-from .pipeline import _run_pipeline_from, _run_post_publish_step, _run_transcript_script, _run_job_safely  # noqa: E402
+from .pipeline import _run_pipeline_from, _run_post_publish_step, _run_transcript_script, _run_job_safely, compose_description, pub_message  # noqa: E402
 
 
-def _create_publish_job(source: str, description_prefix: str = "", source_urls: list[str] | None = None, skip_upload: bool = False, transcript_mode: str = "normal", do_normalize_volume: bool = False, do_charisma: bool = True, do_add_signature: bool = True, do_ignore_post_publish: bool = False, title_override: str = "", cut_time: str = "", do_pinned_comment: bool | None = None, pinned_comment_text: str | None = None, profile: str | None = None, do_add_to_corpus: bool = True, do_remove_silence: bool = True, do_burn_subtitles: bool = True, use_modal: bool = True, subtitle_position: str = DEFAULT_SUBTITLE_POSITION, do_telegram_alert: bool | None = None) -> Job:
+def _create_publish_job(source: str, description_prefix: str = "", source_urls: list[str] | None = None, skip_upload: bool = False, transcript_mode: str = "normal", do_normalize_volume: bool = False, do_charisma: bool = True, do_add_signature: bool = True, do_ignore_post_publish: bool = False, title_override: str = "", cut_time: str = "", do_pinned_comment: bool | None = None, pinned_comment_text: str | None = None, profile: str | None = None, do_add_to_corpus: bool = True, do_remove_silence: bool = True, do_burn_subtitles: bool = True, use_modal: bool = True, subtitle_position: str = DEFAULT_SUBTITLE_POSITION, do_telegram_alert: bool | None = None, do_add_pub: bool = False) -> Job:
     """Create (but do not start) a publish Job. Used by pool worker.
     Respects publish config for default prompts etc.
 
@@ -143,6 +143,7 @@ def _create_publish_job(source: str, description_prefix: str = "", source_urls: 
         privacy=pub.get("privacy", "unlisted"),
         description_prefix=description_prefix,
         source_urls=source_urls or [],
+        do_add_pub=do_add_pub,
         skip_upload=skip_upload,
         use_modal=use_modal,
         do_normalize_volume=do_normalize_volume,
@@ -193,6 +194,7 @@ async def get_config(profile: str | None = Query(default=None)):
         "video_extensions": pub.get("video_extensions", DEFAULT_VIDEO_EXTENSIONS),
         "signature": pub.get("signature", ""),
         "signature_video_path": pub.get("signature_video_path", ""),
+        "short_pub_message": pub.get("short_pub_message", ""),
         "post_publish_script": pub.get("post_publish_script", ""),
         "transcript_script": pub.get("transcript_script", ""),
         "default_title_prompt": pub.get("default_title_prompt", "youtube-title"),
@@ -219,6 +221,7 @@ class ConfigSaveRequest(BaseModel):
     video_extensions: str = DEFAULT_VIDEO_EXTENSIONS
     signature: str = ""
     signature_video_path: str = ""
+    short_pub_message: str = ""
     post_publish_script: str = ""
     transcript_script: str = ""
     default_title_prompt: str = "youtube-title"
@@ -248,6 +251,7 @@ async def save_config(req: ConfigSaveRequest, profile: str | None = Query(defaul
         pub["video_extensions"] = req.video_extensions
         pub["signature"] = req.signature
         pub["signature_video_path"] = req.signature_video_path
+        pub["short_pub_message"] = req.short_pub_message.strip()
         pub["post_publish_script"] = req.post_publish_script
         pub["transcript_script"] = req.transcript_script
         pub["default_title_prompt"] = req.default_title_prompt
@@ -501,6 +505,7 @@ class StartRequest(BaseModel):
     do_charisma: bool = True
     do_add_signature: bool = True
     ignore_post_publish: bool = False
+    do_add_pub: bool = False
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
     do_telegram_alert: bool | None = None
@@ -526,6 +531,8 @@ class ResumeRequest(BaseModel):
     do_charisma: bool = True
     do_add_signature: bool = True
     ignore_post_publish: bool = False
+    # None = keep the choice recorded by the original run.
+    do_add_pub: bool | None = None
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
     do_telegram_alert: bool | None = None
@@ -573,6 +580,7 @@ async def start(req: StartRequest):
         do_charisma=req.do_charisma,
         do_add_signature=req.do_add_signature,
         do_ignore_post_publish=req.ignore_post_publish,
+        do_add_pub=req.do_add_pub,
         do_pinned_comment=req.do_pinned_comment if req.do_pinned_comment is not None else bool(pub.get("short_pinned_comment_enabled", False)),
         pinned_comment_text=req.pinned_comment_text if req.pinned_comment_text is not None else str(pub.get("short_pinned_comment_text", "") or ""),
         do_telegram_alert=req.do_telegram_alert if req.do_telegram_alert is not None else bool(pub.get("short_telegram_alert_enabled", False)),
@@ -662,6 +670,11 @@ async def resume(req: ResumeRequest):
         do_charisma=req.do_charisma,
         do_add_signature=req.do_add_signature,
         do_ignore_post_publish=req.ignore_post_publish,
+        do_add_pub=(
+            req.do_add_pub
+            if req.do_add_pub is not None
+            else bool(meta.get("do_add_pub", False))
+        ),
         do_pinned_comment=req.do_pinned_comment if req.do_pinned_comment is not None else bool(pub_cfg.get("short_pinned_comment_enabled", False)),
         pinned_comment_text=req.pinned_comment_text if req.pinned_comment_text is not None else str(pub_cfg.get("short_pinned_comment_text", "") or ""),
         do_telegram_alert=req.do_telegram_alert if req.do_telegram_alert is not None else bool(pub_cfg.get("short_telegram_alert_enabled", False)),
@@ -722,6 +735,7 @@ async def check_resume(body: dict):
         "description": meta.get("description", ""),
         "source_urls": meta.get("source_urls", []),
         "description_prefix": meta.get("description_prefix", ""),
+        "do_add_pub": meta.get("do_add_pub", False),
         "cut_time": meta.get("cut_time", ""),
         "uploads": meta.get("uploads", []),
         "video_url": meta.get("video_url", ""),
@@ -786,6 +800,9 @@ async def redo_post_publish(body: dict):
         privacy=pub.get("privacy", "unlisted"),
         description_prefix=meta.get("description_prefix", ""),
         source_urls=meta.get("source_urls", []),
+        # Redo post-publish replays the comment of the original publish: keep
+        # that run's "Add publicity" choice.
+        do_add_pub=bool(meta.get("do_add_pub", False)),
         skip_upload=True,
         steps=[Step(name=n) for n in STEP_NAMES],
         files=files,
@@ -812,43 +829,43 @@ class ReuploadRequest(BaseModel):
     profile: str
     privacy: str = ""
     run_post_publish: bool = True
+    # None = keep the "Add publicity" choice recorded by the original publish.
+    do_add_pub: bool | None = None
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
 
 
-def _rebuild_description(meta: dict, target_profile: str) -> tuple[str, str]:
+def _rebuild_description(meta: dict, target_profile: str, add_pub: bool = False) -> tuple[str, str]:
     """Return ``(description, raw_description)`` for a re-upload on ``target_profile``.
 
-    The stored description already carries the *original* channel's signature, so
-    rebuild it from the raw LLM output and append the target profile's signature.
-    Legacy metas (no ``description_raw``) fall back to stripping the old profile's
-    signature suffix when it matches.
+    The stored description already carries the *original* channel's signature,
+    so rebuild it from the raw LLM output and append the target profile's
+    signature. When ``add_pub`` is on, the target profile's pub message opens
+    the rebuilt description.
+    Legacy metas (no ``description_raw``) fall back to stripping the old
+    profile's pub message prefix and signature suffix when they match.
     """
     pub = _load_publish_cfg(target_profile)
     raw = str(meta.get("description_raw", "") or "").strip()
     if not raw:
         desc = str(meta.get("description", "") or "").strip()
         old_profile = str(meta.get("profile", "") or "")
-        old_sig = ""
-        if old_profile:
-            old_sig = str(_load_publish_cfg(old_profile).get("signature", "") or "").strip()
+        old_cfg = _load_publish_cfg(old_profile) if old_profile else {}
+        old_pub = pub_message(old_cfg)
+        old_sig = str(old_cfg.get("signature", "") or "").strip()
+        if old_pub and desc.startswith(old_pub):
+            desc = desc[len(old_pub):].lstrip()
         if old_sig and desc.endswith(old_sig):
             desc = desc[: -len(old_sig)].rstrip()
         raw = desc
 
-    parts: list[str] = []
-    prefix = str(meta.get("description_prefix", "") or "").strip()
-    if prefix:
-        parts.append(prefix)
-    urls = _validate_urls(list(meta.get("source_urls") or []))
-    if urls:
-        parts.append("Sources:\n" + "\n".join(f"- {u}" for u in urls))
-    if raw:
-        parts.append(raw)
-    signature = str(pub.get("signature", "") or "").strip()
-    if signature:
-        parts.append(signature)
-    return "\n\n".join(parts), raw
+    return compose_description(
+        pub_message(pub) if add_pub else "",
+        str(meta.get("description_prefix", "") or ""),
+        _validate_urls(list(meta.get("source_urls") or [])),
+        raw,
+        str(pub.get("signature", "") or ""),
+    ), raw
 
 
 @router.post("/reupload")
@@ -891,7 +908,12 @@ async def reupload(req: ReuploadRequest):
     completed = set(meta.get("completed_steps", []))
 
     pub = _load_publish_cfg(target)
-    description, raw = _rebuild_description(meta, target)
+    add_pub = (
+        req.do_add_pub
+        if req.do_add_pub is not None
+        else bool(meta.get("do_add_pub", False))
+    )
+    description, raw = _rebuild_description(meta, target, add_pub)
     privacy = (req.privacy or str(pub.get("privacy", "") or "")).strip() or "unlisted"
     urls = _validate_urls(list(meta.get("source_urls") or []))
 
@@ -929,6 +951,7 @@ async def reupload(req: ReuploadRequest):
         do_charisma=False,
         do_add_signature=False,
         do_ignore_post_publish=not req.run_post_publish,
+        do_add_pub=add_pub,
         do_pinned_comment=(
             req.do_pinned_comment
             if req.do_pinned_comment is not None
@@ -1064,6 +1087,9 @@ async def run_transcript_script(body: dict):
         privacy=pub.get("privacy", "unlisted"),
         description_prefix=meta.get("description_prefix", ""),
         source_urls=meta.get("source_urls", []),
+        # Follow the choice recorded by the original publish (this job only runs
+        # the transcript script, but it saves the meta log).
+        do_add_pub=bool(meta.get("do_add_pub", False)),
         skip_upload=True,
         steps=[Step(name=n) for n in STEP_NAMES],
         files=files,
@@ -1106,6 +1132,7 @@ class PoolAddRequest(BaseModel):
     do_charisma: bool = True
     do_add_signature: bool = True
     ignore_post_publish: bool = False
+    do_add_pub: bool = False
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
     do_telegram_alert: bool | None = None
@@ -1116,7 +1143,7 @@ class PoolAddRequest(BaseModel):
 
 @router.post("/pool/add")
 async def pool_add(req: PoolAddRequest):
-    ok = add_to_pool(req.source, req.description_prefix, req.source_urls, req.skip_upload, req.transcript_mode, req.do_normalize_volume, req.do_charisma, req.do_add_signature, req.ignore_post_publish, title_override=req.title, cut_time=req.cut_time, do_pinned_comment=req.do_pinned_comment, pinned_comment_text=req.pinned_comment_text, profile=req.profile or None, do_add_to_corpus=req.do_add_to_corpus, do_remove_silence=req.do_remove_silence, do_burn_subtitles=req.do_burn_subtitles, use_modal=req.use_modal, subtitle_position=_validated_subtitle_position(req.subtitle_position), do_telegram_alert=req.do_telegram_alert)
+    ok = add_to_pool(req.source, req.description_prefix, req.source_urls, req.skip_upload, req.transcript_mode, req.do_normalize_volume, req.do_charisma, req.do_add_signature, req.ignore_post_publish, title_override=req.title, cut_time=req.cut_time, do_pinned_comment=req.do_pinned_comment, pinned_comment_text=req.pinned_comment_text, profile=req.profile or None, do_add_to_corpus=req.do_add_to_corpus, do_remove_silence=req.do_remove_silence, do_burn_subtitles=req.do_burn_subtitles, use_modal=req.use_modal, subtitle_position=_validated_subtitle_position(req.subtitle_position), do_telegram_alert=req.do_telegram_alert, do_add_pub=req.do_add_pub)
     return {"ok": ok}
 
 

@@ -224,6 +224,10 @@
       </select>
     </div>
     <div class="row">
+      <label title="Optional. The text used when a video's &quot;Add publicity&quot; box is checked: it then opens the description (before the prefix, sources and body) and the pinned comment, when one is posted. Unchecked videos ignore it.">Pub message (used by "Add publicity")</label>
+      <textarea id="cfgPubMessage" rows="2" style="width:100%; min-height:50px; font-family:inherit; font-size:13px;" placeholder="Optional — e.g. 👇 La vidéo complète dans la description"></textarea>
+    </div>
+    <div class="row">
       <label>Signature (appended to descriptions)</label>
       <textarea id="cfgSignature" rows="4" style="width:100%; min-height:80px; font-family:inherit; font-size:13px;"></textarea>
     </div>
@@ -433,6 +437,12 @@
             <label for="addToCorpus" style="display:inline; margin:0;" title="After a successful upload, index the video (URL, title, description, transcript) in the corpus. Failures never block the publish.">Add to corpus</label>
           </div>
         </div>
+        <div class="opt">
+          <div class="checkrow">
+            <input type="checkbox" id="addPub">
+            <label for="addPub" style="display:inline; margin:0;" title="Prepend the profile's pub message (Config panel) to the description, and to the pinned comment when one is posted. Off by default: each video decides.">Add publicity</label>
+          </div>
+        </div>
       </div>
 
       <div class="cols2">
@@ -473,7 +483,7 @@
         </div>
       </div>
       <div class="row">
-        <label title="Pre-filled from the selected profile's config; edits apply to this run only.">Pinned comment (this run, from the selected profile)</label>
+        <label title="Pre-filled from the selected profile's config; edits apply to this run only. When &quot;Add publicity&quot; is checked, the profile's pub message is prepended automatically, ahead of this text.">Pinned comment (this run, from the selected profile)</label>
         <textarea id="pinnedCommentText" rows="2" placeholder="Loaded from the profile's config — edit to override this run"></textarea>
       </div>
 
@@ -630,6 +640,10 @@
       <div class="row">
         <label>Pinned comment (target channel's default, editable for this run)</label>
         <textarea id="reuploadPinnedText" rows="2"></textarea>
+      </div>
+      <div class="checkrow">
+        <input type="checkbox" id="reuploadAddPub">
+        <label for="reuploadAddPub" style="display:inline;margin:0;" title="Prepend the target profile's pub message to the rebuilt description and to the pinned comment. Defaults to the choice recorded by the original publish.">Add publicity (target channel's pub message)</label>
       </div>
 
       <div id="reuploadOldUpload" style="font-size:12px;color:var(--warn);margin:10px 0;white-space:pre-wrap;"></div>
@@ -950,6 +964,7 @@ async function startJob() {
     source_urls: (document.getElementById('sourceUrls').value || '').split('\n'),
     do_pinned_comment: document.getElementById('doPinnedComment').checked,
     pinned_comment_text: document.getElementById('pinnedCommentText').value,
+    do_add_pub: document.getElementById('addPub').checked,
     do_telegram_alert: document.getElementById('telegramAlert').checked,
     do_add_to_corpus: document.getElementById('addToCorpus').checked,
     cut_time: document.getElementById('cutTime').value,
@@ -1246,6 +1261,9 @@ async function doResume() {
     // which may now show another channel.
     do_pinned_comment: null,
     pinned_comment_text: '',
+    // Same rule for publicity: a resumed run keeps the choice recorded by the
+    // original item, never the page checkbox (it belongs to the next video).
+    do_add_pub: null,
     do_telegram_alert: null,
     do_add_to_corpus: document.getElementById('addToCorpus').checked,
     profile: area.dataset.profile || pageProfile()
@@ -1301,6 +1319,7 @@ async function showConfig() {
       document.getElementById('cfgCheckPrompt').value = c.default_check_prompt || '';
       document.getElementById('cfgSignature').value = c.signature || '';
       document.getElementById('cfgSignatureVideoPath').value = c.signature_video_path || '';
+      document.getElementById('cfgPubMessage').value = c.short_pub_message || '';
       document.getElementById('cfgPostScript').value = c.post_publish_script || '';
       document.getElementById('cfgTranscriptScript').value = c.transcript_script || '';
 document.getElementById('cfgArchivePath').value = c.archive_path || '';
@@ -1332,6 +1351,7 @@ async function saveConfig() {
     default_check_prompt: document.getElementById('cfgCheckPrompt').value,
     signature: document.getElementById('cfgSignature').value,
     signature_video_path: document.getElementById('cfgSignatureVideoPath').value,
+    short_pub_message: document.getElementById('cfgPubMessage').value,
     post_publish_script: document.getElementById('cfgPostScript').value,
     transcript_script: document.getElementById('cfgTranscriptScript').value,
      archive_path: document.getElementById('cfgArchivePath').value,
@@ -1378,6 +1398,7 @@ async function toggleConfig() {
       document.getElementById('cfgCheckPrompt').value = c.default_check_prompt || '';
       document.getElementById('cfgSignature').value = c.signature || '';
       document.getElementById('cfgSignatureVideoPath').value = c.signature_video_path || '';
+      document.getElementById('cfgPubMessage').value = c.short_pub_message || '';
       document.getElementById('cfgPostScript').value = c.post_publish_script || '';
       document.getElementById('cfgTranscriptScript').value = c.transcript_script || '';
 document.getElementById('cfgArchivePath').value = c.archive_path || '';
@@ -1443,6 +1464,7 @@ async function uploadFile(file) {
       do_burn_subtitles: document.getElementById('burnSubtitles').checked,
       subtitle_position: document.getElementById('subtitlePosition').value,
       use_modal: document.getElementById('useModal').checked,
+      do_add_pub: document.getElementById('addPub').checked,
     })
   });
   refreshPool();
@@ -1521,6 +1543,9 @@ async function refreshPool() {
     }
     if (item.use_modal === false) {
       optBadges += ' <span title="Processed locally (Modal disabled)" style="cursor:help;font-size:11px;">💻</span>';
+    }
+    if (item.do_add_pub) {
+      optBadges += ' <span title="Add publicity: the profile\'s pub message opens the description and pinned comment" style="cursor:help;font-size:11px;">📢</span>';
     }
     let html = `<span>${name} <small style="color:var(--dim)">(${st})</small>${mainDur}${optBadges}</span>`;
     if (item.check_result !== null && item.check_result !== undefined) {
@@ -1756,6 +1781,9 @@ async function openReuploadModal(source) {
   if (!ordered.length) { alert('No YouTube profile configured'); return; }
 
   _reuploadSource = src;
+  // The pub choice belongs to the item, not to the target channel: keep what
+  // the original publish recorded (an old meta without the key never had it).
+  document.getElementById('reuploadAddPub').checked = !!info.do_add_pub;
   const sel = document.getElementById('reuploadProfile');
   sel.innerHTML = ordered.map(p =>
     `<option value="${p}">${p}${p === current ? ' (current upload)' : ''}</option>`
@@ -1801,6 +1829,8 @@ async function loadReuploadProfileDefaults() {
   info.textContent = c.post_publish_script
     ? 'Script: ' + c.post_publish_script
     : 'No post-publish script configured for this profile — the step will be skipped.';
+  // "Add publicity" is its own checkbox: a pub message alone must not check the
+  // pinned-comment box (the pub is only added to a comment that is posted).
   document.getElementById('reuploadPinnedComment').checked =
     !!(c.short_pinned_comment_enabled || c.short_pinned_comment_text);
   document.getElementById('reuploadPinnedText').value = c.short_pinned_comment_text || '';
@@ -1817,6 +1847,7 @@ async function doReupload() {
     profile: document.getElementById('reuploadProfile').value,
     privacy: document.getElementById('reuploadPrivacy').value,
     run_post_publish: document.getElementById('reuploadPostPublish').checked,
+    do_add_pub: document.getElementById('reuploadAddPub').checked,
     do_pinned_comment: document.getElementById('reuploadPinnedComment').checked,
     pinned_comment_text: document.getElementById('reuploadPinnedText').value,
   };
@@ -2129,6 +2160,7 @@ async function addToPool() {
       ignore_post_publish: document.getElementById('ignorePostPublish').checked,
       do_pinned_comment: document.getElementById('doPinnedComment').checked,
       pinned_comment_text: document.getElementById('pinnedCommentText').value,
+      do_add_pub: document.getElementById('addPub').checked,
       do_telegram_alert: document.getElementById('telegramAlert').checked,
       do_add_to_corpus: document.getElementById('addToCorpus').checked,
       cut_time: document.getElementById('cutTime').value,
@@ -2251,6 +2283,8 @@ function applyPinnedDefaults(c) {
   const cfgText = c.short_pinned_comment_text || '';
   // Always reseed from the selected profile: this box overrides that profile's
   // default, so a value typed for another channel must never be reused here.
+  // A pub message alone does NOT check this box: it is a separate choice ("Add
+  // publicity") and only joins a comment that is actually posted.
   if (cb) cb.checked = !!(c.short_pinned_comment_enabled || cfgText);
   if (tx) tx.value = cfgText;
 }

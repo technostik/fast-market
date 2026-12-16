@@ -163,18 +163,71 @@ async def _run_tracked(job: Job, step, *cmd: str):
     return _finish_step(job, step, rc)
 
 
+def pub_message(pub_cfg: dict) -> str:
+    """Return the profile's optional pub message (``short_pub_message``).
+
+    When the job's "Add publicity" choice is on, it is the first thing a viewer
+    sees: it opens both the YouTube description and the pinned comment, ahead of
+    the description prefix, sources, LLM body, signature and comment text.
+    """
+    return str(pub_cfg.get("short_pub_message", "") or "").strip()
+
+
+def job_pub_message(job, pub_cfg: dict) -> str:
+    """The pub message this job asked to use.
+
+    Empty when the item's "Add publicity" box is off: the config defines the
+    message, the item decides whether it is used.
+    """
+    return pub_message(pub_cfg) if getattr(job, "do_add_pub", False) else ""
+
+
+def compose_description(
+    message: str,
+    description_prefix: str,
+    source_urls: list[str],
+    raw_description: str,
+    signature: str,
+) -> str:
+    """Compose the published description with the pub message first.
+
+    Order: pub message → description prefix → sources → LLM body → signature.
+    Shared with the re-upload path so a target profile's pub message is applied
+    to a description built from the raw LLM output.
+    """
+    parts: list[str] = []
+    if (message or "").strip():
+        parts.append(message.strip())
+    if (description_prefix or "").strip():
+        parts.append(description_prefix.strip())
+    if source_urls:
+        parts.append("Sources:\n" + "\n".join(f"- {u}" for u in source_urls))
+    if (raw_description or "").strip():
+        parts.append(raw_description.strip())
+    if (signature or "").strip():
+        parts.append(signature.strip())
+    return "\n\n".join(parts)
+
+
 def _pinned_comment_cfg(job: Job, pub_cfg: dict) -> tuple[bool, str]:
     """Resolve pinned-comment setting: per-job override wins, else config default.
 
     ``do_pinned_comment`` is tri-state: ``None`` means "follow the profile's
     config" (job created outside the run form, e.g. redo post-publish), while
     an explicit ``False`` disables the comment even when the config enables it.
+
+    The profile's pub message always comes first in the comment body — but only
+    when the job's "Add publicity" choice is on. When it is on and no comment
+    text is configured, the pub message is posted on its own.
     """
     text = (getattr(job, "pinned_comment_text", "") or "").strip()
     choice = getattr(job, "do_pinned_comment", None)
     enabled = bool(pub_cfg.get("short_pinned_comment_enabled", False)) if choice is None else bool(choice)
     if not text:
         text = str(pub_cfg.get("short_pinned_comment_text", "") or "").strip()
+    message = job_pub_message(job, pub_cfg)
+    if message:
+        text = f"{message}\n\n{text}" if text else message
     return enabled, text
 
 
@@ -726,18 +779,17 @@ async def _run_llm_and_upload(job: Job, transcript_path: str, final_video: str, 
 
         raw_description = (s3.output or "").strip()
         signature = pub_cfg.get("signature", "").strip()
-        parts = []
-        if job.description_prefix.strip():
-            parts.append(job.description_prefix.strip())
-        if job.source_urls:
-            sources_block = "Sources:\n" + "\n".join(f"- {u}" for u in job.source_urls)
-            parts.append(sources_block)
-        parts.append(raw_description)
-        if signature:
-            parts.append(signature)
         job.title = title_out.strip()
         job.description_raw = raw_description
-        job.description = "\n\n".join(parts)
+        # The profile's pub message opens the description, before the prefix,
+        # only when this item asked for publicity.
+        job.description = compose_description(
+            job_pub_message(job, pub_cfg),
+            job.description_prefix,
+            job.source_urls,
+            raw_description,
+            signature,
+        )
 
         # Optional content check — non-blocking, just a warning
         if job.prompt_check:
