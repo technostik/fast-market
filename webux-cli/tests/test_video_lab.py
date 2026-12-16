@@ -965,3 +965,80 @@ def test_config_exposes_the_background_path(tmp_path, monkeypatch):
     assert data["background_path"] == "/tmp/backgrounds"
     assert data["background_root"] == "/tmp/backgrounds"
 
+
+
+def test_save_silence_defaults_preserves_other_video_config_keys(tmp_path, monkeypatch):
+    import yaml
+
+    root = tmp_path / "videos"
+    root.mkdir()
+    _patch_common(monkeypatch, root)
+    config_path = tmp_path / "video" / "config.yaml"
+    config_path.parent.mkdir()
+    config_path.write_text(
+        "remove_silence:\n"
+        "  threshold: -60\n"
+        "  min_silence_duration: 200\n"
+        "  transcript_tolerance: 0.4\n"
+        "other_section:\n"
+        "  keep: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        plugin, "get_tool_config_path", lambda tool, profile=None: config_path
+    )
+
+    async def fake_defaults(profile):
+        return {"threshold": -40.0, "min_silence_duration": 120.0}
+
+    monkeypatch.setattr(plugin, "_effective_silence_defaults", fake_defaults)
+
+    res = _client().post("/api/video_lab/silence-defaults", json={
+        "threshold": -40,
+        "min_silence_duration": 120,
+    })
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["profile"] == "test"
+    assert body["silence_defaults"] == {"threshold": -40.0, "min_silence_duration": 120.0}
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert data["remove_silence"]["threshold"] == -40.0
+    assert data["remove_silence"]["min_silence_duration"] == 120.0
+    assert data["remove_silence"]["transcript_tolerance"] == 0.4
+    assert data["other_section"]["keep"] is True
+
+
+def test_save_silence_defaults_rejects_negative_min_duration(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    _patch_common(monkeypatch, root)
+    res = _client().post("/api/video_lab/silence-defaults", json={
+        "threshold": -40,
+        "min_silence_duration": -10,
+    })
+    assert res.status_code == 400
+
+
+def test_start_with_default_silence_leaves_overrides_empty(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    (root / "a.mp4").write_text("x")
+    _patch_common(monkeypatch, root)
+    monkeypatch.setattr(plugin, "_jobs", {})
+
+    async def noop(job):
+        return None
+
+    monkeypatch.setattr(plugin, "_run_job", noop)
+    res = _client().post("/api/video_lab/start", json={
+        "source": str(root / "a.mp4"),
+        "do_remove_silence": True,
+        "do_extract_subtitles": False,
+        "silence_threshold": None,
+        "silence_min_duration": None,
+    })
+    assert res.status_code == 200, res.text
+    job = plugin._jobs[res.json()["job_id"]]
+    assert job.silence_threshold is None
+    assert job.silence_min_duration is None
+    assert job.steps[0].name == "Remove silence"

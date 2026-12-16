@@ -184,7 +184,15 @@
             </select>
           </label>
         </div>
-        <div class="row" style="margin-top:8px;">
+        <div class="row" style="margin-top:8px; align-items:center; gap:12px;">
+          <label style="display:flex; align-items:center; gap:4px; margin:0; white-space:nowrap; flex:0 0 auto;">
+            <input type="checkbox" id="useDefaultSilence" checked>
+            Use default
+          </label>
+          <button type="button" id="setDefaultSilenceBtn" onclick="saveSilenceDefaults()" style="display:none;">Set as default</button>
+          <span id="silenceDefaultsStatus" class="statusLine"></span>
+        </div>
+        <div class="row" id="silenceInputsRow" style="margin-top:8px;">
           <label style="flex:1; min-width:150px;">Silence threshold (dB)
             <input type="number" id="silenceThreshold" step="1" placeholder="CLI default">
           </label>
@@ -192,7 +200,7 @@
             <input type="number" id="silenceMinDuration" step="10" placeholder="CLI default">
           </label>
         </div>
-        <div class="hint">A more negative threshold keeps more quiet speech (−55 dB is gentle, −35 dB cuts hard and can clip word endings). Min silence is the gap kept between words: raise it if word tails get cut.</div>
+        <div class="hint" id="silenceHint">A more negative threshold keeps more quiet speech (−55 dB is gentle, −35 dB cuts hard and can clip word endings). Min silence is the gap kept between words: raise it if word tails get cut.</div>
         <div class="hint" id="engineHint"></div>
 
         <div class="row" style="margin-top:14px;">
@@ -276,7 +284,7 @@
 <script>
 const API = '/api/video_lab';
 const UI_STATE_KEY = 'video_lab_ui_v1';
-const UI_STATE_IDS = ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'transcriptEngine', 'model', 'silenceThreshold', 'silenceMinDuration', 'showAllFiles'];
+const UI_STATE_IDS = ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'transcriptEngine', 'model', 'useDefaultSilence', 'silenceThreshold', 'silenceMinDuration', 'showAllFiles'];
 const LABELS = {
   no_silence: 'Video without silence',
   transcript: 'ASS karaoke subtitles',
@@ -292,6 +300,7 @@ let currentJob = null;
 let pollTimer = null;
 let running = false;
 let filesCache = [];
+let effectiveSilenceDefaults = {};
 const queues = { merge: [], podcast: [] };
 
 function currentProfile(){ return (window.fastmarketProfile && window.fastmarketProfile()) || ''; }
@@ -336,6 +345,100 @@ function setModel(value){
     sel.appendChild(opt);
   }
   sel.value = value;
+}
+
+function _parseOptionalNumber(value){
+  const text = String(value == null ? '' : value).trim();
+  if (!text) return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+function silenceOrDefaults(){
+  const useDefault = document.getElementById('useDefaultSilence').checked;
+  if (useDefault){
+    return {
+      threshold: null,
+      min_silence_duration: null,
+    };
+  }
+  return {
+    threshold: _parseOptionalNumber(document.getElementById('silenceThreshold').value),
+    min_silence_duration: _parseOptionalNumber(document.getElementById('silenceMinDuration').value),
+  };
+}
+
+function updateSilenceUi(){
+  const useDefault = document.getElementById('useDefaultSilence').checked;
+  const thr = document.getElementById('silenceThreshold');
+  const mindur = document.getElementById('silenceMinDuration');
+  const row = document.getElementById('silenceInputsRow');
+  thr.disabled = useDefault;
+  mindur.disabled = useDefault;
+  if (row){
+    row.style.opacity = useDefault ? '0.45' : '1';
+  }
+  const btn = document.getElementById('setDefaultSilenceBtn');
+  if (btn) btn.style.display = useDefault ? 'none' : '';
+  const defThr = effectiveSilenceDefaults.threshold;
+  const defMin = effectiveSilenceDefaults.min_silence_duration;
+  const hint = document.getElementById('silenceHint');
+  if (hint){
+    let prefix = '';
+    if (defThr != null || defMin != null){
+      const bits = [];
+      if (defThr != null) bits.push(`${defThr} dB`);
+      if (defMin != null) bits.push(`${defMin} ms`);
+      prefix = `Default (${bits.join(', ')}): `;
+    } else if (useDefault){
+      prefix = 'Default (CLI/config values): ';
+    }
+    const suffix = useDefault
+      ? 'Fields are ignored while "Use default" is checked — short_publish uses the same defaults.'
+      : 'Uncheck "Use default" to run with the values above; "Set as default" saves them to the video config for this profile (and for short_publish).';
+    hint.textContent = prefix + suffix + ' A more negative threshold keeps more quiet speech (−55 dB is gentle, −35 dB cuts hard and can clip word endings). Min silence is the gap kept between words: raise it if word tails get cut.';
+  }
+}
+
+async function saveSilenceDefaults(){
+  const status = document.getElementById('silenceDefaultsStatus');
+  const thrText = document.getElementById('silenceThreshold').value.trim();
+  const minText = document.getElementById('silenceMinDuration').value.trim();
+  const threshold = _parseOptionalNumber(thrText);
+  const minDuration = _parseOptionalNumber(minText);
+  if (threshold === null || minDuration === null){
+    status.textContent = 'Enter both a threshold and a min silence duration first';
+    status.className = 'statusLine err';
+    return;
+  }
+  if (minDuration < 0){
+    status.textContent = 'Min silence duration must be >= 0';
+    status.className = 'statusLine err';
+    return;
+  }
+  status.textContent = 'Saving…';
+  status.className = 'statusLine';
+  const r = await fetch(`${API}/silence-defaults`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      threshold,
+      min_silence_duration: minDuration,
+      profile: pageProfile(),
+    }),
+  }).catch(() => null);
+  if (!r || !r.ok){
+    let detail = 'Could not save default';
+    try { const err = await r.json(); detail = err.detail || detail; } catch {}
+    status.textContent = detail;
+    status.className = 'statusLine err';
+    return;
+  }
+  const data = await r.json();
+  effectiveSilenceDefaults = data.silence_defaults || effectiveSilenceDefaults;
+  status.textContent = `Saved as default for profile ${data.profile || pageProfile()}`;
+  status.className = 'statusLine ok';
+  updateSilenceUi();
 }
 
 function updateEngineUi(){
@@ -391,6 +494,8 @@ async function loadConfig(force){
     const def = cfg.silence_defaults?.min_silence_duration;
     if (def != null) mindur.value = def;
   }
+  effectiveSilenceDefaults = cfg.silence_defaults || {};
+  updateSilenceUi();
   const bgPath = document.getElementById('cfgBackgroundPath');
   if (bgPath && (force || !bgPath.value)) bgPath.value = cfg.background_path || '';
   updateEngineUi();
@@ -744,29 +849,23 @@ function startPodcast(){
   if (running || !queues.podcast.length) return;
   const background = document.getElementById('podcastBackground').value;
   if (!background){ setCardStatus('podcast', 'Pick a background video first', 'err'); return; }
-  const thr = document.getElementById('silenceThreshold').value.trim();
-  const mindur = document.getElementById('silenceMinDuration').value.trim();
   startApiJob('/podcast', {
     sources: queues.podcast.map(file => file.path),
     background,
     output: document.getElementById('podcastOutput').value.trim(),
     do_remove_silence: document.getElementById('podcastRemoveSilence').checked,
-    threshold: thr ? parseFloat(thr) : null,
-    min_silence_duration: mindur ? parseFloat(mindur) : null,
+    ...silenceOrDefaults(),
     profile: pageProfile(),
   }, 'podcast');
 }
 
 function startAudio(){
   if (running || !queues.podcast.length) return;
-  const thr = document.getElementById('silenceThreshold').value.trim();
-  const mindur = document.getElementById('silenceMinDuration').value.trim();
   startApiJob('/extract-audio', {
     sources: queues.podcast.map(file => file.path),
     output: document.getElementById('audioOutput').value.trim(),
     do_remove_silence: document.getElementById('podcastRemoveSilence').checked,
-    threshold: thr ? parseFloat(thr) : null,
-    min_silence_duration: mindur ? parseFloat(mindur) : null,
+    ...silenceOrDefaults(),
     profile: pageProfile(),
   }, 'audio');
 }
@@ -906,8 +1005,7 @@ async function startJob(){
   if (running) return;
   if (!currentFile){ setStatus('Select a file first', 'err'); return; }
   const isAudio = currentFile.kind === 'audio';
-  const thr = document.getElementById('silenceThreshold').value.trim();
-  const mindur = document.getElementById('silenceMinDuration').value.trim();
+  const silence = silenceOrDefaults();
   const payload = {
     source: currentFile.path,
     do_remove_silence: !isAudio && document.getElementById('removeSilence').checked,
@@ -919,8 +1017,8 @@ async function startJob(){
     language: document.getElementById('language').value.trim(),
     model: document.getElementById('model').value.trim(),
     profile: pageProfile(),
-    silence_threshold: thr ? parseFloat(thr) : null,
-    silence_min_duration: mindur ? parseFloat(mindur) : null,
+    silence_threshold: silence.threshold,
+    silence_min_duration: silence.min_silence_duration,
   };
   if (!payload.do_remove_silence && !payload.do_extract_subtitles && !payload.do_extract_json && !payload.do_extract_txt){
     setStatus('Tick at least one operation', 'err');
@@ -969,10 +1067,19 @@ document.addEventListener('DOMContentLoaded', () => {
     loadConfig(true).then(() => Promise.all([loadFiles(), loadBackgrounds()]));
   });
   document.getElementById('transcriptEngine').addEventListener('change', () => { updateEngineUi(); saveUiState(); });
-  for (const id of ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'model', 'silenceThreshold', 'silenceMinDuration']){
+  for (const id of ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'model', 'useDefaultSilence', 'silenceThreshold', 'silenceMinDuration']){
     const el = document.getElementById(id);
     if (el) el.addEventListener('change', saveUiState);
   }
+  document.getElementById('useDefaultSilence').addEventListener('change', () => {
+    if (document.getElementById('useDefaultSilence').checked){
+      const status = document.getElementById('silenceDefaultsStatus');
+      status.textContent = '';
+      status.className = 'statusLine';
+    }
+    updateSilenceUi();
+  });
+  updateSilenceUi();
 
   // Config expander (same pattern as long_publish)
   document.getElementById('cfgToggle').addEventListener('click', () => {

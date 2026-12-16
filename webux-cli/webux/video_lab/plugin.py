@@ -763,6 +763,66 @@ async def save_config(req: ConfigRequest):
     return {"ok": True, "background_path": value, "background_root": str(Path(value).expanduser().resolve())}
 
 
+class SilenceDefaultsRequest(BaseModel):
+    threshold: float
+    min_silence_duration: float
+    profile: str = ""
+
+
+@router.post("/silence-defaults")
+async def save_silence_defaults(req: SilenceDefaultsRequest):
+    """Save the UI silence values as the profile's ``video`` config defaults.
+
+    Only ``remove_silence.threshold`` and ``remove_silence.min_silence_duration``
+    are written, preserving every other key in that section and in the file.
+    short_publish reads the same config, so the next publish run uses them too.
+    """
+    profile = (req.profile or resolve_profile()).strip()
+    if not profile or "/" in profile or "\\" in profile or ".." in profile:
+        raise HTTPException(status_code=400, detail=f"Invalid profile {profile!r}")
+    if req.min_silence_duration < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Min silence duration must be a number >= 0.",
+        )
+    path = get_tool_config_path("video", profile=profile)
+    config: dict = {}
+    if path.exists():
+        try:
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Invalid YAML in {path}: {exc}",
+            ) from exc
+        if not isinstance(loaded, dict):
+            raise HTTPException(
+                status_code=500,
+                detail=f"{path} must be a YAML mapping",
+            )
+        config = loaded
+    section = config.get("remove_silence")
+    section = dict(section) if isinstance(section, dict) else {}
+    section["threshold"] = float(req.threshold)
+    section["min_silence_duration"] = float(req.min_silence_duration)
+    config["remove_silence"] = section
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.dump(config, default_flow_style=False, sort_keys=False),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save config: {exc}") from exc
+    defaults = await _effective_silence_defaults(profile)
+    if not defaults:
+        defaults = {
+            "threshold": float(req.threshold),
+            "min_silence_duration": float(req.min_silence_duration),
+        }
+    return {"ok": True, "profile": profile, "silence_defaults": defaults}
+
+
 def _meta_summary(meta: dict) -> dict[str, Any]:
     files = meta.get("files") or {}
     lab = meta.get("video_lab") or {}
