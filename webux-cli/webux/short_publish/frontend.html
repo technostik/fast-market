@@ -224,8 +224,12 @@
       </select>
     </div>
     <div class="row">
-      <label title="Optional. The text used when a video's &quot;Add publicity&quot; box is checked: it then opens the description (before the prefix, sources and body) and the pinned comment, when one is posted. Unchecked videos ignore it.">Pub message (used by "Add publicity")</label>
+      <label title="Optional. The text used when a video's &quot;Advertise&quot; box is checked: it then opens the description (before the prefix, sources and body) and the pinned comment, when one is posted. Unchecked videos ignore it.">Ad message (used by "Advertise")</label>
       <textarea id="cfgPubMessage" rows="2" style="width:100%; min-height:50px; font-family:inherit; font-size:13px;" placeholder="Optional — e.g. 👇 La vidéo complète dans la description"></textarea>
+    </div>
+    <div class="row">
+      <label title="Optional. One absolute ad-video path per line. When a video's &quot;Advertise&quot; box is checked, the run form shows a selector for these paths; the chosen clip is prepended or placed before the signature and the choice is saved for this profile.">Ad videos (one absolute path per line, selected when "Advertise" is checked)</label>
+      <textarea id="cfgAdVideos" rows="3" style="width:100%; min-height:60px; font-family:inherit; font-size:13px;" placeholder="/path/to/ad-1.mp4&#10;/path/to/ad-2.mp4"></textarea>
     </div>
     <div class="row">
       <label>Signature (appended to descriptions)</label>
@@ -440,8 +444,24 @@
         <div class="opt">
           <div class="checkrow">
             <input type="checkbox" id="addPub">
-            <label for="addPub" style="display:inline; margin:0;" title="Prepend the profile's pub message (Config panel) to the description, and to the pinned comment when one is posted. Off by default: each video decides.">Add publicity</label>
+            <label for="addPub" style="display:inline; margin:0;" title="Use the profile's ad message and selected ad video: the message opens the description and pinned comment, and the clip is added to the video. Off by default: each video decides.">Advertise</label>
           </div>
+        </div>
+      </div>
+
+      <div id="adChoiceRow" style="display:none; gap:12px; flex-wrap:wrap; align-items:center; margin:8px 0 10px;">
+        <div style="display:flex; gap:6px; align-items:center; flex:1; min-width:220px;">
+          <label for="adVideo" style="margin:0; font-size:12px; white-space:nowrap;">Ad video</label>
+          <select id="adVideo" onchange="saveAdChoice()" style="flex:1; min-width:0;" title="Selected ad clip for this profile. The list comes from the profile's Config → Ad videos.">
+            <option value="">— no ad video configured —</option>
+          </select>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <label for="adPlacement" style="margin:0; font-size:12px; white-space:nowrap;">Placement</label>
+          <select id="adPlacement" onchange="saveAdChoice()" title="Where the ad clip goes in the final video: first, or just before the signature (last when no signature).">
+            <option value="first">Ad first (before content)</option>
+            <option value="before_signature">Before signature (else last)</option>
+          </select>
         </div>
       </div>
 
@@ -483,7 +503,7 @@
         </div>
       </div>
       <div class="row">
-        <label title="Pre-filled from the selected profile's config; edits apply to this run only. When &quot;Add publicity&quot; is checked, the profile's pub message is prepended automatically, ahead of this text.">Pinned comment (this run, from the selected profile)</label>
+        <label title="Pre-filled from the selected profile's config; edits apply to this run only. When &quot;Advertise&quot; is checked, the profile's ad message is prepended automatically, ahead of this text.">Pinned comment (this run, from the selected profile)</label>
         <textarea id="pinnedCommentText" rows="2" placeholder="Loaded from the profile's config — edit to override this run"></textarea>
       </div>
 
@@ -643,7 +663,7 @@
       </div>
       <div class="checkrow">
         <input type="checkbox" id="reuploadAddPub">
-        <label for="reuploadAddPub" style="display:inline;margin:0;" title="Prepend the target profile's pub message to the rebuilt description and to the pinned comment. Defaults to the choice recorded by the original publish.">Add publicity (target channel's pub message)</label>
+        <label for="reuploadAddPub" style="display:inline;margin:0;" title="Prepend the target profile's ad message to the rebuilt description and to the pinned comment. Defaults to the choice recorded by the original publish.">Advertise (target channel's ad message)</label>
       </div>
 
       <div id="reuploadOldUpload" style="font-size:12px;color:var(--warn);margin:10px 0;white-space:pre-wrap;"></div>
@@ -696,6 +716,57 @@ async function loadPageProfiles(){
 function defaultTitlePrompt(){ const el = document.getElementById('cfgTitlePrompt'); return (el && el.value) || window._defaultTitlePrompt || 'youtube-title'; }
 function defaultDescPrompt(){ const el = document.getElementById('cfgDescPrompt'); return (el && el.value) || window._defaultDescPrompt || 'youtube-summary'; }
 
+function updateAdvertiseUI() {
+  const cb = document.getElementById('addPub');
+  const row = document.getElementById('adChoiceRow');
+  if (cb && row) row.style.display = cb.checked ? 'flex' : 'none';
+}
+
+async function saveAdChoice() {
+  const body = {
+    ad_video: (document.getElementById('adVideo') || {}).value || '',
+    ad_placement: (document.getElementById('adPlacement') || {}).value || 'first'
+  };
+  const prof = pageProfile();
+  await fetch('/api/short_publish/ad-choice' + (prof ? '?profile=' + encodeURIComponent(prof) : ''), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }).catch(() => null);
+}
+
+function applyAdConfig(c) {
+  if (!c) return;
+  const videos = Array.isArray(c.short_ad_videos) ? c.short_ad_videos : [];
+  const sel = document.getElementById('adVideo');
+  if (sel) {
+    sel.innerHTML = '';
+    if (!videos.length) {
+      sel.appendChild(new Option('— no ad video configured —', ''));
+      sel.disabled = true;
+    } else {
+      const counts = {};
+      videos.forEach(p => {
+        const b = p.split(/[\\/]/).pop() || p;
+        counts[b] = (counts[b] || 0) + 1;
+      });
+      videos.forEach(p => {
+        const b = p.split(/[\\/]/).pop() || p;
+        const label = counts[b] > 1 ? `${b} — ${p}` : b;
+        const o = new Option(label, p);
+        o.title = p;
+        sel.appendChild(o);
+      });
+      const chosen = videos.includes(c.short_ad_video) ? c.short_ad_video : videos[0];
+      sel.value = chosen;
+      sel.disabled = false;
+    }
+  }
+  const place = document.getElementById('adPlacement');
+  if (place) place.value = c.short_ad_placement === 'before_signature' ? 'before_signature' : 'first';
+  updateAdvertiseUI();
+}
+
 const UI_STATE_KEY = 'fastmarket_short_publish_ui_v1';
 // The pinned-comment fields are deliberately NOT persisted here: they are an
 // override of the *selected profile's* config, so restoring them from a single
@@ -708,7 +779,7 @@ const UI_STATE_KEY = 'fastmarket_short_publish_ui_v1';
 const UI_STATE_IDS = [
   'manualTitle','descPrefix','sourceUrls','skipUpload','cfgTranscriptMode',
   'normalizeVolume','doCharisma','addSignature','ignorePostPublish','privacy',
-  'cutTime','removeSilence','burnSubtitles','useModal'
+  'cutTime','removeSilence','burnSubtitles','useModal','addPub'
 ];
 
 function _uiState() {
@@ -965,6 +1036,8 @@ async function startJob() {
     do_pinned_comment: document.getElementById('doPinnedComment').checked,
     pinned_comment_text: document.getElementById('pinnedCommentText').value,
     do_add_pub: document.getElementById('addPub').checked,
+      ad_video: (document.getElementById('adVideo') || {}).value || '',
+      ad_placement: (document.getElementById('adPlacement') || {}).value || 'first',
     do_telegram_alert: document.getElementById('telegramAlert').checked,
     do_add_to_corpus: document.getElementById('addToCorpus').checked,
     cut_time: document.getElementById('cutTime').value,
@@ -1320,6 +1393,7 @@ async function showConfig() {
       document.getElementById('cfgSignature').value = c.signature || '';
       document.getElementById('cfgSignatureVideoPath').value = c.signature_video_path || '';
       document.getElementById('cfgPubMessage').value = c.short_pub_message || '';
+      document.getElementById('cfgAdVideos').value = (c.short_ad_videos || []).join('\n');
       document.getElementById('cfgPostScript').value = c.post_publish_script || '';
       document.getElementById('cfgTranscriptScript').value = c.transcript_script || '';
 document.getElementById('cfgArchivePath').value = c.archive_path || '';
@@ -1337,6 +1411,7 @@ document.getElementById('cfgTrashPath').value = c.trash_path || '';
       document.getElementById('cfgModel').value = c.model || 'medium';
       updateSubtitleDependency();
       updateSignatureAvailability();
+      applyAdConfig(c);
     }
   }
 }
@@ -1352,6 +1427,7 @@ async function saveConfig() {
     signature: document.getElementById('cfgSignature').value,
     signature_video_path: document.getElementById('cfgSignatureVideoPath').value,
     short_pub_message: document.getElementById('cfgPubMessage').value,
+    short_ad_videos: (document.getElementById('cfgAdVideos').value || '').split('\n').map(s => s.trim()).filter(Boolean),
     post_publish_script: document.getElementById('cfgPostScript').value,
     transcript_script: document.getElementById('cfgTranscriptScript').value,
      archive_path: document.getElementById('cfgArchivePath').value,
@@ -1377,6 +1453,13 @@ async function saveConfig() {
     applyTelegramAlertDefaults({
       short_telegram_alert_enabled: body.short_telegram_alert_enabled
     });
+    const fresh = await fetch('/api/short_publish/config' + (pageProfile() ? '?profile=' + encodeURIComponent(pageProfile()) : ''))
+      .then(fr => fr.ok ? fr.json() : null).catch(() => null);
+    if (fresh) {
+      const ta = document.getElementById('cfgAdVideos');
+      if (ta) ta.value = (fresh.short_ad_videos || []).join('\n');
+      applyAdConfig(fresh);
+    }
     alert('Saved');
   } else alert('Save failed');
 }
@@ -1399,6 +1482,7 @@ async function toggleConfig() {
       document.getElementById('cfgSignature').value = c.signature || '';
       document.getElementById('cfgSignatureVideoPath').value = c.signature_video_path || '';
       document.getElementById('cfgPubMessage').value = c.short_pub_message || '';
+      document.getElementById('cfgAdVideos').value = (c.short_ad_videos || []).join('\n');
       document.getElementById('cfgPostScript').value = c.post_publish_script || '';
       document.getElementById('cfgTranscriptScript').value = c.transcript_script || '';
 document.getElementById('cfgArchivePath').value = c.archive_path || '';
@@ -1416,6 +1500,7 @@ document.getElementById('cfgTrashPath').value = c.trash_path || '';
       document.getElementById('cfgModel').value = c.model || 'medium';
       updateSubtitleDependency();
       updateSignatureAvailability();
+      applyAdConfig(c);
       applyPinnedDefaults(c);
       const link = document.getElementById('modalUsageLink');
       if (link && c.modal_usage_url) link.href = c.modal_usage_url;
@@ -1465,6 +1550,8 @@ async function uploadFile(file) {
       subtitle_position: document.getElementById('subtitlePosition').value,
       use_modal: document.getElementById('useModal').checked,
       do_add_pub: document.getElementById('addPub').checked,
+      ad_video: (document.getElementById('adVideo') || {}).value || '',
+      ad_placement: (document.getElementById('adPlacement') || {}).value || 'first',
     })
   });
   refreshPool();
@@ -1545,7 +1632,7 @@ async function refreshPool() {
       optBadges += ' <span title="Processed locally (Modal disabled)" style="cursor:help;font-size:11px;">💻</span>';
     }
     if (item.do_add_pub) {
-      optBadges += ' <span title="Add publicity: the profile\'s pub message opens the description and pinned comment" style="cursor:help;font-size:11px;">📢</span>';
+      optBadges += ' <span title="Advertise: the profile\'s ad message opens the description and pinned comment, and the selected ad clip is added to the video" style="cursor:help;font-size:11px;">📢</span>';
     }
     let html = `<span>${name} <small style="color:var(--dim)">(${st})</small>${mainDur}${optBadges}</span>`;
     if (item.check_result !== null && item.check_result !== undefined) {
@@ -1829,8 +1916,8 @@ async function loadReuploadProfileDefaults() {
   info.textContent = c.post_publish_script
     ? 'Script: ' + c.post_publish_script
     : 'No post-publish script configured for this profile — the step will be skipped.';
-  // "Add publicity" is its own checkbox: a pub message alone must not check the
-  // pinned-comment box (the pub is only added to a comment that is posted).
+  // "Advertise" is its own checkbox: an ad message alone must not check the
+  // pinned-comment box (the ad is only added to a comment that is posted).
   document.getElementById('reuploadPinnedComment').checked =
     !!(c.short_pinned_comment_enabled || c.short_pinned_comment_text);
   document.getElementById('reuploadPinnedText').value = c.short_pinned_comment_text || '';
@@ -2161,6 +2248,8 @@ async function addToPool() {
       do_pinned_comment: document.getElementById('doPinnedComment').checked,
       pinned_comment_text: document.getElementById('pinnedCommentText').value,
       do_add_pub: document.getElementById('addPub').checked,
+      ad_video: (document.getElementById('adVideo') || {}).value || '',
+      ad_placement: (document.getElementById('adPlacement') || {}).value || 'first',
       do_telegram_alert: document.getElementById('telegramAlert').checked,
       do_add_to_corpus: document.getElementById('addToCorpus').checked,
       cut_time: document.getElementById('cutTime').value,
@@ -2283,8 +2372,8 @@ function applyPinnedDefaults(c) {
   const cfgText = c.short_pinned_comment_text || '';
   // Always reseed from the selected profile: this box overrides that profile's
   // default, so a value typed for another channel must never be reused here.
-  // A pub message alone does NOT check this box: it is a separate choice ("Add
-  // publicity") and only joins a comment that is actually posted.
+  // An ad message alone does NOT check this box: it is a separate choice
+  // ("Advertise") and only joins a comment that is actually posted.
   if (cb) cb.checked = !!(c.short_pinned_comment_enabled || cfgText);
   if (tx) tx.value = cfgText;
 }
@@ -2348,11 +2437,12 @@ async function discoverTelegramTargets(btn) {
 
 async function init() {
   restoreUiState();
+  updateAdvertiseUI();
   await loadPageProfiles();
   applyProfileTone();
   loadVideos();
   loadPrompts();
-  fetch('/api/short_publish/config' + (pageProfile() ? '?profile=' + encodeURIComponent(pageProfile()) : '')).then(r => r.ok ? r.json() : {}).then(c => { applyPinnedDefaults(c); applyTelegramAlertDefaults(c); loadTelegramTargets(c.telegram_alert_target); }).catch(() => {});
+  fetch('/api/short_publish/config' + (pageProfile() ? '?profile=' + encodeURIComponent(pageProfile()) : '')).then(r => r.ok ? r.json() : {}).then(c => { applyPinnedDefaults(c); applyTelegramAlertDefaults(c); applyAdConfig(c); loadTelegramTargets(c.telegram_alert_target); }).catch(() => {});
   initDropZone();
   initPool();
   updateSubtitleDependency();
@@ -2369,6 +2459,7 @@ async function init() {
       .then(r => r.ok ? r.json() : {}).catch(() => ({}));
     applyPinnedDefaults(c);
     applyTelegramAlertDefaults(c);
+    applyAdConfig(c);
     loadTelegramTargets(c.telegram_alert_target);
     loadVideos();
   });
@@ -2379,6 +2470,8 @@ async function init() {
     el.addEventListener('change', saveUiState);
     el.addEventListener('input', saveUiState);
   }
+  const addPubEl = document.getElementById('addPub');
+  if (addPubEl) addPubEl.addEventListener('change', updateAdvertiseUI);
 }
 init();
 </script>

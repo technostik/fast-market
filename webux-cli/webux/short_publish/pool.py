@@ -10,10 +10,13 @@ from typing import Optional
 import shutil
 
 from .models import (
+    DEFAULT_AD_PLACEMENT,
     DEFAULT_SUBTITLE_POSITION,
     DEFAULT_VIDEO_SOURCE_PATH,
     STEP_NAMES,
     is_no_signature_source,
+    normalize_ad_placement,
+    resolve_ad_video,
 )
 from common.core.profile import resolve_profile
 from .utils import _load_publish_cfg, _load_meta, _meta_path, _get_video_duration_cli_sync
@@ -42,9 +45,12 @@ class PoolItem:
     do_ignore_post_publish: bool = False
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
-    # "Add publicity" choice for this item: when True the profile's pub message
-    # (read from config at publish time) opens the description + pinned comment.
+    # "Advertise" choice for this item: when True the profile's ad message
+    # (read from config at publish time) opens the description + pinned comment
+    # and the selected ad video is concatenated to the published video.
     do_add_pub: bool = False
+    ad_video: str = ""
+    ad_placement: str = DEFAULT_AD_PLACEMENT
     do_telegram_alert: bool | None = None
     do_add_to_corpus: bool = True
     cut_time: str = ""
@@ -111,6 +117,8 @@ def _load_pool_from_disk():
                 do_pinned_comment=item.get("do_pinned_comment"),
                 pinned_comment_text=item.get("pinned_comment_text"),
                 do_add_pub=item.get("do_add_pub", False),
+                ad_video=item.get("ad_video", ""),
+                ad_placement=item.get("ad_placement", DEFAULT_AD_PLACEMENT),
                 do_telegram_alert=item.get("do_telegram_alert"),
                 do_add_to_corpus=item.get("do_add_to_corpus", True),
                 cut_time=item.get("cut_time", ""),
@@ -161,6 +169,8 @@ def _save_pool_to_disk():
                 "do_pinned_comment": it.do_pinned_comment,
                 "pinned_comment_text": it.pinned_comment_text,
                 "do_add_pub": it.do_add_pub,
+                "ad_video": it.ad_video,
+                "ad_placement": it.ad_placement,
                 "do_telegram_alert": it.do_telegram_alert,
                 "do_add_to_corpus": it.do_add_to_corpus,
                 "cut_time": it.cut_time,
@@ -217,7 +227,7 @@ def _update_meta_status(source: str, status: str):
         pass
 
 
-def add_to_pool(source: str, description_prefix: str = "", source_urls: list[str] | None = None, skip_upload: bool = False, transcript_mode: str = "normal", do_normalize_volume: bool = False, do_charisma: bool = True, do_add_signature: bool = True, do_ignore_post_publish: bool = False, title_override: str = "", cut_time: str = "", do_pinned_comment: bool | None = None, pinned_comment_text: str | None = None, profile: str | None = None, do_add_to_corpus: bool = True, do_remove_silence: bool = True, do_burn_subtitles: bool = True, use_modal: bool = True, subtitle_position: str = DEFAULT_SUBTITLE_POSITION, do_telegram_alert: bool | None = None, do_add_pub: bool = False) -> bool:
+def add_to_pool(source: str, description_prefix: str = "", source_urls: list[str] | None = None, skip_upload: bool = False, transcript_mode: str = "normal", do_normalize_volume: bool = False, do_charisma: bool = True, do_add_signature: bool = True, do_ignore_post_publish: bool = False, title_override: str = "", cut_time: str = "", do_pinned_comment: bool | None = None, pinned_comment_text: str | None = None, profile: str | None = None, do_add_to_corpus: bool = True, do_remove_silence: bool = True, do_burn_subtitles: bool = True, use_modal: bool = True, subtitle_position: str = DEFAULT_SUBTITLE_POSITION, do_telegram_alert: bool | None = None, do_add_pub: bool = False, ad_video: str = "", ad_placement: str = DEFAULT_AD_PLACEMENT) -> bool:
     src = str(Path(source).expanduser().resolve())
     if is_no_signature_source(Path(src)):
         return False
@@ -226,7 +236,12 @@ def add_to_pool(source: str, description_prefix: str = "", source_urls: list[str
     source_urls = source_urls or []
     if not profile:
         profile = resolve_profile()
-    item = PoolItem(source=src, profile=profile, title_override=title_override, description_prefix=description_prefix, source_urls=source_urls, skip_upload=skip_upload, transcript_mode=transcript_mode, do_remove_silence=do_remove_silence, do_burn_subtitles=do_burn_subtitles, subtitle_position=subtitle_position, use_modal=use_modal, do_normalize_volume=do_normalize_volume, do_charisma=do_charisma, do_add_signature=do_add_signature, do_ignore_post_publish=do_ignore_post_publish, do_pinned_comment=do_pinned_comment, pinned_comment_text=pinned_comment_text, do_add_pub=do_add_pub, do_telegram_alert=do_telegram_alert, do_add_to_corpus=do_add_to_corpus, cut_time=cut_time, duration_seconds=_get_video_duration_cli_sync(src))
+    ad_video = resolve_ad_video(_load_publish_cfg(profile), ad_video)
+    try:
+        ad_placement = normalize_ad_placement(ad_placement)
+    except ValueError:
+        ad_placement = DEFAULT_AD_PLACEMENT
+    item = PoolItem(source=src, profile=profile, title_override=title_override, description_prefix=description_prefix, source_urls=source_urls, skip_upload=skip_upload, transcript_mode=transcript_mode, do_remove_silence=do_remove_silence, do_burn_subtitles=do_burn_subtitles, subtitle_position=subtitle_position, use_modal=use_modal, do_normalize_volume=do_normalize_volume, do_charisma=do_charisma, do_add_signature=do_add_signature, do_ignore_post_publish=do_ignore_post_publish, do_pinned_comment=do_pinned_comment, pinned_comment_text=pinned_comment_text, do_add_pub=do_add_pub, ad_video=ad_video, ad_placement=ad_placement, do_telegram_alert=do_telegram_alert, do_add_to_corpus=do_add_to_corpus, cut_time=cut_time, duration_seconds=_get_video_duration_cli_sync(src))
     _pool.append(item)
     _create_meta(src, description_prefix, source_urls)
     _save_pool_to_disk()
@@ -571,6 +586,8 @@ def get_pool_state() -> dict:
             "do_add_to_corpus": it.do_add_to_corpus,
             "do_telegram_alert": it.do_telegram_alert,
             "do_add_pub": it.do_add_pub,
+            "ad_video": it.ad_video,
+            "ad_placement": it.ad_placement,
             # Processing options the item was queued with (shown on the row so a
             # "no silence removal" / "local processing" run is visible).
             "do_remove_silence": it.do_remove_silence,
@@ -670,6 +687,8 @@ async def _pool_worker():
                 do_pinned_comment=next_item.do_pinned_comment,
                 pinned_comment_text=next_item.pinned_comment_text,
                 do_add_pub=next_item.do_add_pub,
+                ad_video=next_item.ad_video,
+                ad_placement=next_item.ad_placement,
                 do_telegram_alert=next_item.do_telegram_alert,
                 profile=next_item.profile,
                 do_add_to_corpus=next_item.do_add_to_corpus,

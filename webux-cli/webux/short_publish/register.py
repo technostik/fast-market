@@ -24,12 +24,16 @@ from .models import (
     Step,
     STEP_NAMES,
     DEFAULT_SUBTITLE_POSITION,
+    DEFAULT_AD_PLACEMENT,
     DEFAULT_VIDEO_SOURCE_PATH,
     DEFAULT_VIDEO_EXTENSIONS,
     _INTERMEDIATE_RE,
     _STEP_FILE_KEYS,
     is_no_signature_source,
+    normalize_ad_placement,
+    normalize_ad_videos,
     normalize_subtitle_position,
+    resolve_ad_video,
 )
 from .utils import (
     _load_publish_cfg,
@@ -89,6 +93,13 @@ def _validated_subtitle_position(value: str | None) -> str:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _validated_ad_placement(value: str | None) -> str:
+    try:
+        return normalize_ad_placement(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _is_busy() -> bool:
     """True while the pool worker or an immediate publish job is active.
 
@@ -105,7 +116,7 @@ def _is_busy() -> bool:
 from .pipeline import _run_pipeline_from, _run_post_publish_step, _run_transcript_script, _run_job_safely, compose_description, pub_message  # noqa: E402
 
 
-def _create_publish_job(source: str, description_prefix: str = "", source_urls: list[str] | None = None, skip_upload: bool = False, transcript_mode: str = "normal", do_normalize_volume: bool = False, do_charisma: bool = True, do_add_signature: bool = True, do_ignore_post_publish: bool = False, title_override: str = "", cut_time: str = "", do_pinned_comment: bool | None = None, pinned_comment_text: str | None = None, profile: str | None = None, do_add_to_corpus: bool = True, do_remove_silence: bool = True, do_burn_subtitles: bool = True, use_modal: bool = True, subtitle_position: str = DEFAULT_SUBTITLE_POSITION, do_telegram_alert: bool | None = None, do_add_pub: bool = False) -> Job:
+def _create_publish_job(source: str, description_prefix: str = "", source_urls: list[str] | None = None, skip_upload: bool = False, transcript_mode: str = "normal", do_normalize_volume: bool = False, do_charisma: bool = True, do_add_signature: bool = True, do_ignore_post_publish: bool = False, title_override: str = "", cut_time: str = "", do_pinned_comment: bool | None = None, pinned_comment_text: str | None = None, profile: str | None = None, do_add_to_corpus: bool = True, do_remove_silence: bool = True, do_burn_subtitles: bool = True, use_modal: bool = True, subtitle_position: str = DEFAULT_SUBTITLE_POSITION, do_telegram_alert: bool | None = None, do_add_pub: bool = False, ad_video: str = "", ad_placement: str = DEFAULT_AD_PLACEMENT) -> Job:
     """Create (but do not start) a publish Job. Used by pool worker.
     Respects publish config for default prompts etc.
 
@@ -126,6 +137,11 @@ def _create_publish_job(source: str, description_prefix: str = "", source_urls: 
                 restored_files[str(k)] = str(v)
     except Exception:
         restored_files = {}
+    job_ad_video = resolve_ad_video(pub, ad_video)
+    try:
+        job_ad_placement = normalize_ad_placement(ad_placement)
+    except ValueError:
+        job_ad_placement = DEFAULT_AD_PLACEMENT
     job = Job(
         job_id=job_id,
         source=source,
@@ -144,6 +160,8 @@ def _create_publish_job(source: str, description_prefix: str = "", source_urls: 
         description_prefix=description_prefix,
         source_urls=source_urls or [],
         do_add_pub=do_add_pub,
+        ad_video=job_ad_video,
+        ad_placement=job_ad_placement,
         skip_upload=skip_upload,
         use_modal=use_modal,
         do_normalize_volume=do_normalize_volume,
@@ -195,6 +213,9 @@ async def get_config(profile: str | None = Query(default=None)):
         "signature": pub.get("signature", ""),
         "signature_video_path": pub.get("signature_video_path", ""),
         "short_pub_message": pub.get("short_pub_message", ""),
+        "short_ad_videos": normalize_ad_videos(pub.get("short_ad_videos") or []),
+        "short_ad_video": resolve_ad_video(pub),
+        "short_ad_placement": normalize_ad_placement(pub.get("short_ad_placement", DEFAULT_AD_PLACEMENT)),
         "post_publish_script": pub.get("post_publish_script", ""),
         "transcript_script": pub.get("transcript_script", ""),
         "default_title_prompt": pub.get("default_title_prompt", "youtube-title"),
@@ -222,6 +243,10 @@ class ConfigSaveRequest(BaseModel):
     signature: str = ""
     signature_video_path: str = ""
     short_pub_message: str = ""
+    # None = keep the profile's existing ad-video settings.
+    short_ad_videos: list[str] | None = None
+    short_ad_video: str | None = None
+    short_ad_placement: str | None = None
     post_publish_script: str = ""
     transcript_script: str = ""
     default_title_prompt: str = "youtube-title"
@@ -252,6 +277,18 @@ async def save_config(req: ConfigSaveRequest, profile: str | None = Query(defaul
         pub["signature"] = req.signature
         pub["signature_video_path"] = req.signature_video_path
         pub["short_pub_message"] = req.short_pub_message.strip()
+        if req.short_ad_videos is not None:
+            pub["short_ad_videos"] = normalize_ad_videos(req.short_ad_videos)
+        if req.short_ad_video is not None:
+            pub["short_ad_video"] = req.short_ad_video.strip()
+        if req.short_ad_placement is not None:
+            try:
+                pub["short_ad_placement"] = normalize_ad_placement(req.short_ad_placement)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # Keep the persisted choice valid for the possibly edited list.
+        pub["short_ad_video"] = resolve_ad_video(pub, str(pub.get("short_ad_video", "") or ""))
+        pub["short_ad_placement"] = normalize_ad_placement(pub.get("short_ad_placement", DEFAULT_AD_PLACEMENT))
         pub["post_publish_script"] = req.post_publish_script
         pub["transcript_script"] = req.transcript_script
         pub["default_title_prompt"] = req.default_title_prompt
@@ -271,6 +308,33 @@ async def save_config(req: ConfigSaveRequest, profile: str | None = Query(defaul
         pub["trash_path"] = req.trash_path
         _save_publish_cfg(pub)
     return {"ok": True}
+
+
+@router.post("/ad-choice")
+async def save_ad_choice(body: dict, profile: str | None = Query(default=None)):
+    """Persist the run form's selected ad video/placement for a profile.
+
+    Called as soon as either selectbox changes so the choice survives reruns,
+    restarts and page refreshes. Only these two keys are touched.
+    """
+    if not profile:
+        profile = resolve_profile()
+    from .utils import _profile_context
+    with _profile_context(profile):
+        pub = _load_publish_cfg()
+        requested_video = str(body.get("ad_video", body.get("short_ad_video", "")) or "").strip()
+        chosen = resolve_ad_video(pub, requested_video)
+        requested_placement = body.get(
+            "ad_placement", body.get("short_ad_placement", pub.get("short_ad_placement", DEFAULT_AD_PLACEMENT))
+        )
+        try:
+            placement = normalize_ad_placement(requested_placement or DEFAULT_AD_PLACEMENT)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        pub["short_ad_video"] = chosen
+        pub["short_ad_placement"] = placement
+        _save_publish_cfg(pub)
+    return {"ok": True, "short_ad_video": chosen, "short_ad_placement": placement}
 
 
 @router.get("/telegram-targets")
@@ -506,6 +570,8 @@ class StartRequest(BaseModel):
     do_add_signature: bool = True
     ignore_post_publish: bool = False
     do_add_pub: bool = False
+    ad_video: str = ""
+    ad_placement: str = ""
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
     do_telegram_alert: bool | None = None
@@ -533,6 +599,9 @@ class ResumeRequest(BaseModel):
     ignore_post_publish: bool = False
     # None = keep the choice recorded by the original run.
     do_add_pub: bool | None = None
+    # Empty = keep the ad choice recorded by the original run, else profile.
+    ad_video: str = ""
+    ad_placement: str = ""
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
     do_telegram_alert: bool | None = None
@@ -581,6 +650,10 @@ async def start(req: StartRequest):
         do_add_signature=req.do_add_signature,
         do_ignore_post_publish=req.ignore_post_publish,
         do_add_pub=req.do_add_pub,
+        ad_video=resolve_ad_video(pub, req.ad_video),
+        ad_placement=_validated_ad_placement(
+            req.ad_placement or pub.get("short_ad_placement") or DEFAULT_AD_PLACEMENT
+        ),
         do_pinned_comment=req.do_pinned_comment if req.do_pinned_comment is not None else bool(pub.get("short_pinned_comment_enabled", False)),
         pinned_comment_text=req.pinned_comment_text if req.pinned_comment_text is not None else str(pub.get("short_pinned_comment_text", "") or ""),
         do_telegram_alert=req.do_telegram_alert if req.do_telegram_alert is not None else bool(pub.get("short_telegram_alert_enabled", False)),
@@ -662,8 +735,8 @@ async def resume(req: ResumeRequest):
         language=req.language or pub_cfg.get("language", "fr"),
         model=req.model or pub_cfg.get("model", "medium"),
         privacy=req.privacy,
-        description_prefix=req.description_prefix,
-        source_urls=_validate_urls(req.source_urls),
+        description_prefix=req.description_prefix or meta.get("description_prefix", ""),
+        source_urls=_validate_urls(list(req.source_urls or meta.get("source_urls") or [])),
         skip_upload=req.skip_upload,
         use_modal=req.use_modal,
         do_normalize_volume=req.do_normalize_volume,
@@ -674,6 +747,15 @@ async def resume(req: ResumeRequest):
             req.do_add_pub
             if req.do_add_pub is not None
             else bool(meta.get("do_add_pub", False))
+        ),
+        ad_video=resolve_ad_video(
+            pub_cfg, req.ad_video or str(meta.get("ad_video", "") or "")
+        ),
+        ad_placement=_validated_ad_placement(
+            req.ad_placement
+            or meta.get("ad_placement")
+            or pub_cfg.get("short_ad_placement")
+            or DEFAULT_AD_PLACEMENT
         ),
         do_pinned_comment=req.do_pinned_comment if req.do_pinned_comment is not None else bool(pub_cfg.get("short_pinned_comment_enabled", False)),
         pinned_comment_text=req.pinned_comment_text if req.pinned_comment_text is not None else str(pub_cfg.get("short_pinned_comment_text", "") or ""),
@@ -687,6 +769,7 @@ async def resume(req: ResumeRequest):
         files=files,
         title=meta.get("title", ""),
         description=meta.get("description", ""),
+        description_raw=meta.get("description_raw", ""),
         transcript_text=meta.get("transcript_text", ""),
         upload_duration_seconds=meta.get("upload_duration_seconds"),
         trimmed_duration_seconds=meta.get("trimmed_duration_seconds"),
@@ -736,6 +819,8 @@ async def check_resume(body: dict):
         "source_urls": meta.get("source_urls", []),
         "description_prefix": meta.get("description_prefix", ""),
         "do_add_pub": meta.get("do_add_pub", False),
+        "ad_video": meta.get("ad_video", ""),
+        "ad_placement": meta.get("ad_placement", DEFAULT_AD_PLACEMENT),
         "cut_time": meta.get("cut_time", ""),
         "uploads": meta.get("uploads", []),
         "video_url": meta.get("video_url", ""),
@@ -801,8 +886,12 @@ async def redo_post_publish(body: dict):
         description_prefix=meta.get("description_prefix", ""),
         source_urls=meta.get("source_urls", []),
         # Redo post-publish replays the comment of the original publish: keep
-        # that run's "Add publicity" choice.
+        # that run's "Advertise" choice and ad selection.
         do_add_pub=bool(meta.get("do_add_pub", False)),
+        ad_video=resolve_ad_video(pub, str(meta.get("ad_video", "") or "")),
+        ad_placement=normalize_ad_placement(
+            meta.get("ad_placement") or pub.get("short_ad_placement") or DEFAULT_AD_PLACEMENT
+        ),
         skip_upload=True,
         steps=[Step(name=n) for n in STEP_NAMES],
         files=files,
@@ -829,8 +918,10 @@ class ReuploadRequest(BaseModel):
     profile: str
     privacy: str = ""
     run_post_publish: bool = True
-    # None = keep the "Add publicity" choice recorded by the original publish.
+    # None = keep the "Advertise" choice recorded by the original publish.
     do_add_pub: bool | None = None
+    ad_video: str = ""
+    ad_placement: str = ""
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
 
@@ -952,6 +1043,15 @@ async def reupload(req: ReuploadRequest):
         do_add_signature=False,
         do_ignore_post_publish=not req.run_post_publish,
         do_add_pub=add_pub,
+        ad_video=resolve_ad_video(
+            pub, req.ad_video or str(meta.get("ad_video", "") or "")
+        ),
+        ad_placement=_validated_ad_placement(
+            req.ad_placement
+            or meta.get("ad_placement")
+            or pub.get("short_ad_placement")
+            or DEFAULT_AD_PLACEMENT
+        ),
         do_pinned_comment=(
             req.do_pinned_comment
             if req.do_pinned_comment is not None
@@ -1090,6 +1190,10 @@ async def run_transcript_script(body: dict):
         # Follow the choice recorded by the original publish (this job only runs
         # the transcript script, but it saves the meta log).
         do_add_pub=bool(meta.get("do_add_pub", False)),
+        ad_video=resolve_ad_video(pub, str(meta.get("ad_video", "") or "")),
+        ad_placement=normalize_ad_placement(
+            meta.get("ad_placement") or pub.get("short_ad_placement") or DEFAULT_AD_PLACEMENT
+        ),
         skip_upload=True,
         steps=[Step(name=n) for n in STEP_NAMES],
         files=files,
@@ -1133,6 +1237,8 @@ class PoolAddRequest(BaseModel):
     do_add_signature: bool = True
     ignore_post_publish: bool = False
     do_add_pub: bool = False
+    ad_video: str = ""
+    ad_placement: str = DEFAULT_AD_PLACEMENT
     do_pinned_comment: bool | None = None
     pinned_comment_text: str | None = None
     do_telegram_alert: bool | None = None
@@ -1143,7 +1249,7 @@ class PoolAddRequest(BaseModel):
 
 @router.post("/pool/add")
 async def pool_add(req: PoolAddRequest):
-    ok = add_to_pool(req.source, req.description_prefix, req.source_urls, req.skip_upload, req.transcript_mode, req.do_normalize_volume, req.do_charisma, req.do_add_signature, req.ignore_post_publish, title_override=req.title, cut_time=req.cut_time, do_pinned_comment=req.do_pinned_comment, pinned_comment_text=req.pinned_comment_text, profile=req.profile or None, do_add_to_corpus=req.do_add_to_corpus, do_remove_silence=req.do_remove_silence, do_burn_subtitles=req.do_burn_subtitles, use_modal=req.use_modal, subtitle_position=_validated_subtitle_position(req.subtitle_position), do_telegram_alert=req.do_telegram_alert, do_add_pub=req.do_add_pub)
+    ok = add_to_pool(req.source, req.description_prefix, req.source_urls, req.skip_upload, req.transcript_mode, req.do_normalize_volume, req.do_charisma, req.do_add_signature, req.ignore_post_publish, title_override=req.title, cut_time=req.cut_time, do_pinned_comment=req.do_pinned_comment, pinned_comment_text=req.pinned_comment_text, profile=req.profile or None, do_add_to_corpus=req.do_add_to_corpus, do_remove_silence=req.do_remove_silence, do_burn_subtitles=req.do_burn_subtitles, use_modal=req.use_modal, subtitle_position=_validated_subtitle_position(req.subtitle_position), do_telegram_alert=req.do_telegram_alert, do_add_pub=req.do_add_pub, ad_video=req.ad_video, ad_placement=_validated_ad_placement(req.ad_placement))
     return {"ok": ok}
 
 

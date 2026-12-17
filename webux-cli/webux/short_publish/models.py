@@ -37,6 +37,57 @@ def normalize_subtitle_position(value: str | None) -> str:
 
 _INTERMEDIATE_RE = re.compile(r"_(nosilence|cut|subtitled|no_signature)$", re.IGNORECASE)
 
+# Ad videos configured for a profile (`short_ad_videos`, one absolute path per
+# entry). The run form selects one (`short_ad_video`, persisted per profile) and
+# where it is concatenated (`short_ad_placement`):
+#   first            -> ad, main content, signature (if any)
+#   before_signature -> main content, ad, signature (if any)
+AD_PLACEMENTS = ("first", "before_signature")
+DEFAULT_AD_PLACEMENT = "first"
+
+
+def normalize_ad_placement(value: str | None) -> str:
+    """Validate the ad placement against the two supported orders."""
+    placement = (value or DEFAULT_AD_PLACEMENT).strip().lower().replace("-", "_")
+    if placement not in AD_PLACEMENTS:
+        raise ValueError(
+            f"Unknown ad placement {value!r}; expected one of {AD_PLACEMENTS}"
+        )
+    return placement
+
+
+def normalize_ad_videos(values) -> list[str]:
+    """Trim, drop blanks and de-duplicate configured ad video paths in order."""
+    if isinstance(values, str):
+        values = values.splitlines()
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in values or []:
+        path = str(raw or "").strip()
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        result.append(path)
+    return result
+
+
+def resolve_ad_video(pub_cfg: dict | None, requested: str = "") -> str:
+    """Return the ad path for a run, falling back consistently.
+
+    An explicit path wins while it still belongs to the configured list (or the
+    list is empty, preserving a legacy single choice). Otherwise use the
+    profile's persisted selection, then the first configured ad.
+    """
+    cfg = pub_cfg or {}
+    configured = normalize_ad_videos(cfg.get("short_ad_videos") or [])
+    candidate = str(requested or "").strip()
+    if candidate and (not configured or candidate in configured):
+        return candidate
+    stored = str(cfg.get("short_ad_video", "") or "").strip()
+    if stored and (not configured or stored in configured):
+        return stored
+    return configured[0] if configured else ""
+
 # Files produced by the "append signature" step: `no_signature_<title>.mp4`. These
 # must never be used as a source video (see pipeline.concat step 3).
 _NO_SIGNATURE_RE = re.compile(r"^no_signature_", re.IGNORECASE)
@@ -85,10 +136,13 @@ class Job:
     transcript_mode: str = "normal"
     prompt_check: str = ""
     description_prefix: str = ""
-    # Per-job "Add publicity" choice: when True the profile's pub message
-    # (``short_pub_message``) opens the description and the pinned comment.
-    # The config holds the message, the item decides whether to use it.
+    # Per-job "Advertise" choice: when True the profile's ad message
+    # (``short_pub_message``) opens the description and the pinned comment, and
+    # the selected ad video (if any) is concatenated to the published video.
+    # The config holds the list of ads; the item snapshots which one to use.
     do_add_pub: bool = False
+    ad_video: str = ""
+    ad_placement: str = DEFAULT_AD_PLACEMENT
     skip_upload: bool = False
     use_modal: bool = True
     do_normalize_volume: bool = False

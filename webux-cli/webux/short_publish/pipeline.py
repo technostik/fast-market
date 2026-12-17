@@ -6,7 +6,13 @@ import os
 import time
 from pathlib import Path
 
-from .models import Job, DEFAULT_VIDEO_SOURCE_PATH
+from .models import (
+    Job,
+    DEFAULT_AD_PLACEMENT,
+    DEFAULT_VIDEO_SOURCE_PATH,
+    normalize_ad_placement,
+    resolve_ad_video,
+)
 from .utils import (
     _load_publish_cfg,
     _save_meta,
@@ -131,7 +137,7 @@ async def _ensure_trimmed_duration(job: Job, content_video: str) -> None:
     if no_sig and Path(no_sig).expanduser().exists():
         await _record_trimmed_duration(job, str(Path(no_sig).expanduser()))
         return
-    if str(job.files.get("signature_appended") or "") == "1":
+    if str(job.files.get("signature_appended") or "") == "1" or str(job.files.get("ad_appended") or "") == "1":
         return
     path = str(Path(content_video).expanduser()) if content_video else ""
     if path and Path(path).exists():
@@ -163,10 +169,26 @@ async def _run_tracked(job: Job, step, *cmd: str):
     return _finish_step(job, step, rc)
 
 
+def _strip_leading_message(text: str, message: str) -> str:
+    """Remove one leading copy of ``message`` from ``text``.
+
+    Older profiles duplicated the ad line at the start of their ``signature``
+    or pinned-comment text (the same text as ``short_pub_message``). Composing
+    must place the ad once, at the very top, without mutating the stored config.
+    """
+    value = (text or "").strip()
+    msg = (message or "").strip()
+    if not value or not msg:
+        return value
+    if value.startswith(msg):
+        return value[len(msg):].lstrip()
+    return value
+
+
 def pub_message(pub_cfg: dict) -> str:
     """Return the profile's optional pub message (``short_pub_message``).
 
-    When the job's "Add publicity" choice is on, it is the first thing a viewer
+    When the job's "Advertise" choice is on, it is the first thing a viewer
     sees: it opens both the YouTube description and the pinned comment, ahead of
     the description prefix, sources, LLM body, signature and comment text.
     """
@@ -176,7 +198,7 @@ def pub_message(pub_cfg: dict) -> str:
 def job_pub_message(job, pub_cfg: dict) -> str:
     """The pub message this job asked to use.
 
-    Empty when the item's "Add publicity" box is off: the config defines the
+    Empty when the item's "Advertise" box is off: the config defines the
     message, the item decides whether it is used.
     """
     return pub_message(pub_cfg) if getattr(job, "do_add_pub", False) else ""
@@ -189,23 +211,28 @@ def compose_description(
     raw_description: str,
     signature: str,
 ) -> str:
-    """Compose the published description with the pub message first.
+    """Compose the published description with the ad message first, once.
 
-    Order: pub message → description prefix → sources → LLM body → signature.
-    Shared with the re-upload path so a target profile's pub message is applied
-    to a description built from the raw LLM output.
+    Order: ad message → description prefix → sources → LLM body → signature.
+    Shared with the re-upload path so a target profile's ad message is applied
+    to a description built from the raw LLM output. A duplicate leading copy in
+    the prefix/body/signature (legacy configs) is stripped before composing.
     """
+    message = (message or "").strip()
+    prefix = _strip_leading_message(description_prefix, message)
+    raw = _strip_leading_message(raw_description, message)
+    sig = _strip_leading_message(signature, message)
     parts: list[str] = []
-    if (message or "").strip():
-        parts.append(message.strip())
-    if (description_prefix or "").strip():
-        parts.append(description_prefix.strip())
+    if message:
+        parts.append(message)
+    if prefix:
+        parts.append(prefix)
     if source_urls:
         parts.append("Sources:\n" + "\n".join(f"- {u}" for u in source_urls))
-    if (raw_description or "").strip():
-        parts.append(raw_description.strip())
-    if (signature or "").strip():
-        parts.append(signature.strip())
+    if raw:
+        parts.append(raw)
+    if sig:
+        parts.append(sig)
     return "\n\n".join(parts)
 
 
@@ -216,9 +243,9 @@ def _pinned_comment_cfg(job: Job, pub_cfg: dict) -> tuple[bool, str]:
     config" (job created outside the run form, e.g. redo post-publish), while
     an explicit ``False`` disables the comment even when the config enables it.
 
-    The profile's pub message always comes first in the comment body — but only
-    when the job's "Add publicity" choice is on. When it is on and no comment
-    text is configured, the pub message is posted on its own.
+    The profile's ad message always comes first in the comment body, once — but
+    only when the job's "Advertise" choice is on. When it is on and no comment
+    text is configured, the ad message is posted on its own.
     """
     text = (getattr(job, "pinned_comment_text", "") or "").strip()
     choice = getattr(job, "do_pinned_comment", None)
@@ -227,6 +254,7 @@ def _pinned_comment_cfg(job: Job, pub_cfg: dict) -> tuple[bool, str]:
         text = str(pub_cfg.get("short_pinned_comment_text", "") or "").strip()
     message = job_pub_message(job, pub_cfg)
     if message:
+        text = _strip_leading_message(text, message)
         text = f"{message}\n\n{text}" if text else message
     return enabled, text
 
@@ -506,8 +534,8 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
             # (min:sec) instead of how long this step took to run.
             job.upload_duration_seconds = duration
             set_item_upload_duration(job.source, duration)
-            # Subtract the signature video length: it is appended later (step 3)
-            # and would otherwise push the final upload past YouTube's 3-min limit.
+            # Subtract the ad/signature videos appended later (step 3): they
+            # would otherwise push the final upload past YouTube's 3-min limit.
             sig_duration = 0.0
             if job.do_add_signature:
                 sig_path = pub_cfg.get("signature_video_path", "").strip()
@@ -515,12 +543,22 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
                     sig_path_obj = Path(sig_path).expanduser()
                     if sig_path_obj.exists():
                         sig_duration = await _get_video_duration(str(sig_path_obj))
-            effective_limit = _effective_limit_seconds(sig_duration)
+            ad_duration = 0.0
+            if getattr(job, "do_add_pub", False):
+                ad_path = resolve_ad_video(
+                    pub_cfg, str(getattr(job, "ad_video", "") or "")
+                )
+                if ad_path:
+                    ad_path_obj = Path(ad_path).expanduser()
+                    if ad_path_obj.exists():
+                        ad_duration = await _get_video_duration(str(ad_path_obj))
+            effective_limit = _effective_limit_seconds(sig_duration + ad_duration)
+            duration_note = "signature + ad" if ad_duration > 0 else "signature"
             if duration > effective_limit:
                 s0.end_time = time.time(); s0.status = "error"
                 s0.output += (
                     f"\n⏱ Video length: {_duration_label(duration)} — stopped, over "
-                    f"{_duration_label(effective_limit)} Shorts limit (incl. signature). Not a Short."
+                    f"{_duration_label(effective_limit)} Shorts limit (incl. {duration_note}). Not a Short."
                 )
                 job.status = "error"
                 job.end_time = time.time()
@@ -528,7 +566,7 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
                 return
             s0.output += (
                 f"\n⏱ Video length: {_duration_label(duration)} "
-                f"(limit {_duration_label(effective_limit)} incl. signature)"
+                f"(limit {_duration_label(effective_limit)} incl. {duration_note})"
             )
             current_video = out_path
             job.files["no_silence"] = out_path
@@ -825,7 +863,30 @@ async def _run_llm_and_upload(job: Job, transcript_path: str, final_video: str, 
         # must not replace this with the signature-appended length.
         await _ensure_trimmed_duration(job, final_video)
 
-        # ── Append signature video (optional, modal-aware) ──
+        # ── Append ad and/or signature video (optional, modal-aware) ──
+        ad_path = ""
+        ad_placement = DEFAULT_AD_PLACEMENT
+        if getattr(job, "do_add_pub", False):
+            ad_path = resolve_ad_video(
+                pub_cfg, str(getattr(job, "ad_video", "") or "")
+            )
+            try:
+                ad_placement = normalize_ad_placement(
+                    getattr(job, "ad_placement", "")
+                    or pub_cfg.get("short_ad_placement")
+                    or DEFAULT_AD_PLACEMENT
+                )
+            except ValueError:
+                ad_placement = DEFAULT_AD_PLACEMENT
+            if ad_path:
+                ad_obj = Path(ad_path).expanduser()
+                if not ad_obj.exists():
+                    # FAIL LOUDLY: Advertise is on but the selected ad is gone.
+                    s3.end_time = time.time(); s3.status = "error"
+                    s3.output += f"\n[error] Ad video not found: {ad_obj}"
+                    job.status = "error"; _save_meta(job); return
+                ad_path = str(ad_obj)
+        sig_path_value = ""
         if job.do_add_signature:
             sig_path = pub_cfg.get("signature_video_path", "").strip()
             if sig_path:
@@ -835,22 +896,55 @@ async def _run_llm_and_upload(job: Job, transcript_path: str, final_video: str, 
                     s3.end_time = time.time(); s3.status = "error"
                     s3.output += f"\n[error] Signature video not found: {sig_path_obj}"
                     job.status = "error"; _save_meta(job); return
-                if job.files.get("signature_appended") != "1":
-                    no_sig_path = str(Path(final_video).parent / f"no_signature_{safe_name}{ext}")
-                    if not Path(no_sig_path).exists() and Path(final_video).resolve() != Path(no_sig_path).resolve():
-                        os.rename(final_video, no_sig_path)
-                    job.files["no_signature"] = no_sig_path
-                    concat_out = str(Path(final_video).parent / f"{safe_name}{ext}")
-                    concat_cmd = [_video(), "concat", no_sig_path, str(sig_path_obj), "-o", concat_out]
-                    if job.use_modal:
-                        concat_cmd.append("--modal")
-                    if await _run_tracked(job, s3, *concat_cmd):
-                        return
-                    final_video = concat_out
-                    job.files["final_video"] = final_video
-                    job.files["signature_appended"] = "1"
-                    s3.output += "\n✅ Signature video appended"
-            # else: do_add_signature=True but no path configured → nothing to append, silent no-op
+                sig_path_value = str(sig_path_obj)
+        want_ad = bool(ad_path)
+        want_sig = bool(sig_path_value)
+        concat_out = str(Path(final_video).parent / f"{safe_name}{ext}")
+        already_done = (want_ad or want_sig) and (
+            (not want_ad or str(job.files.get("ad_appended") or "") == "1")
+            and (not want_sig or str(job.files.get("signature_appended") or "") == "1")
+        )
+        if already_done:
+            stored_final = str(job.files.get("final_video") or "")
+            if stored_final and Path(stored_final).exists():
+                final_video = stored_final
+        elif want_ad or want_sig:
+            no_sig_path = str(Path(final_video).parent / f"no_signature_{safe_name}{ext}")
+            if Path(final_video).resolve() != Path(no_sig_path).resolve():
+                if not Path(no_sig_path).exists():
+                    os.rename(final_video, no_sig_path)
+            job.files["no_signature"] = no_sig_path
+            content_path = no_sig_path if Path(no_sig_path).exists() else final_video
+            inputs: list[str] = []
+            if ad_placement == "first":
+                if want_ad:
+                    inputs.append(ad_path)
+                inputs.append(content_path)
+                if want_sig:
+                    inputs.append(sig_path_value)
+            else:
+                inputs.append(content_path)
+                if want_ad:
+                    inputs.append(ad_path)
+                if want_sig:
+                    inputs.append(sig_path_value)
+            concat_cmd = [_video(), "concat", *inputs, "-o", concat_out]
+            if job.use_modal:
+                concat_cmd.append("--modal")
+            if await _run_tracked(job, s3, *concat_cmd):
+                return
+            final_video = concat_out
+            job.files["final_video"] = final_video
+            if want_ad:
+                job.files["ad_appended"] = "1"
+                if ad_placement == "first":
+                    s3.output += "\n✅ Ad video prepended"
+                else:
+                    s3.output += "\n✅ Ad video added before signature"
+            if want_sig:
+                job.files["signature_appended"] = "1"
+                s3.output += "\n✅ Signature video appended"
+            # else: do_add_signature=True but no path configured → silent no-op
 
         transcript_text = job.transcript_text
         if not transcript_text and transcript_path and Path(transcript_path).exists():
@@ -881,6 +975,17 @@ async def _run_llm_and_upload(job: Job, transcript_path: str, final_video: str, 
     else:
         if job.steps[3].status == "pending":
             job.steps[3].status = "skipped"
+        # Resume/re-upload at the upload step: recompose from the raw LLM body
+        # so the current profile's ad message (once, at the top) and signature
+        # are applied instead of re-uploading an old/duplicated stored text.
+        if str(getattr(job, "description_raw", "") or "").strip():
+            job.description = compose_description(
+                job_pub_message(job, pub_cfg),
+                job.description_prefix,
+                job.source_urls,
+                job.description_raw,
+                pub_cfg.get("signature", "").strip(),
+            )
 
     # Step 3 may have been skipped (resume / re-upload). Still record the
     # pre-signature length when the trimmed file is still on disk.

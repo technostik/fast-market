@@ -121,6 +121,14 @@ def _save_meta(job) -> None:
     # in the profile config). Resume / redo post-publish / re-upload restore it
     # from this key, so it must survive every save.
     meta["do_add_pub"] = bool(getattr(job, "do_add_pub", False))
+    # Selected ad video + placement are snapshot per item (config supplies the
+    # list and profile default). Keep them across every subsequent meta save.
+    ad_video = str(getattr(job, "ad_video", "") or existing.get("ad_video", "") or "")
+    ad_placement = str(
+        getattr(job, "ad_placement", "") or existing.get("ad_placement", "") or "first"
+    )
+    meta["ad_video"] = ad_video
+    meta["ad_placement"] = ad_placement
     # Processing options actually chosen for this run (run form / pool item).
     # Jobs that do not own those decisions (resume, redo post-publish, re-upload)
     # must keep whatever the original run recorded.
