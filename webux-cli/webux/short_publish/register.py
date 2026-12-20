@@ -216,6 +216,7 @@ async def get_config(profile: str | None = Query(default=None)):
         "short_ad_videos": normalize_ad_videos(pub.get("short_ad_videos") or []),
         "short_ad_video": resolve_ad_video(pub),
         "short_ad_placement": normalize_ad_placement(pub.get("short_ad_placement", DEFAULT_AD_PLACEMENT)),
+        "short_advertise_enabled": bool(pub.get("short_advertise_enabled", False)),
         "post_publish_script": pub.get("post_publish_script", ""),
         "transcript_script": pub.get("transcript_script", ""),
         "default_title_prompt": pub.get("default_title_prompt", "youtube-title"),
@@ -247,6 +248,7 @@ class ConfigSaveRequest(BaseModel):
     short_ad_videos: list[str] | None = None
     short_ad_video: str | None = None
     short_ad_placement: str | None = None
+    short_advertise_enabled: bool | None = None
     post_publish_script: str = ""
     transcript_script: str = ""
     default_title_prompt: str = "youtube-title"
@@ -286,6 +288,8 @@ async def save_config(req: ConfigSaveRequest, profile: str | None = Query(defaul
                 pub["short_ad_placement"] = normalize_ad_placement(req.short_ad_placement)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if req.short_advertise_enabled is not None:
+            pub["short_advertise_enabled"] = bool(req.short_advertise_enabled)
         # Keep the persisted choice valid for the possibly edited list.
         pub["short_ad_video"] = resolve_ad_video(pub, str(pub.get("short_ad_video", "") or ""))
         pub["short_ad_placement"] = normalize_ad_placement(pub.get("short_ad_placement", DEFAULT_AD_PLACEMENT))
@@ -312,10 +316,11 @@ async def save_config(req: ConfigSaveRequest, profile: str | None = Query(defaul
 
 @router.post("/ad-choice")
 async def save_ad_choice(body: dict, profile: str | None = Query(default=None)):
-    """Persist the run form's selected ad video/placement for a profile.
+    """Persist the run form's Advertise checkbox/ad video/placement for a profile.
 
-    Called as soon as either selectbox changes so the choice survives reruns,
-    restarts and page refreshes. Only these two keys are touched.
+    Called as soon as the checkbox or either selectbox changes so the choice is
+    profile-scoped and survives reruns, restarts, page refreshes and switching
+    to another profile and back. Only these keys are touched.
     """
     if not profile:
         profile = resolve_profile()
@@ -331,10 +336,21 @@ async def save_ad_choice(body: dict, profile: str | None = Query(default=None)):
             placement = normalize_ad_placement(requested_placement or DEFAULT_AD_PLACEMENT)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        requested_enabled = body.get("advertise", body.get("short_advertise_enabled"))
+        if requested_enabled is None:
+            enabled = bool(pub.get("short_advertise_enabled", False))
+        else:
+            enabled = bool(requested_enabled)
         pub["short_ad_video"] = chosen
         pub["short_ad_placement"] = placement
+        pub["short_advertise_enabled"] = enabled
         _save_publish_cfg(pub)
-    return {"ok": True, "short_ad_video": chosen, "short_ad_placement": placement}
+    return {
+        "ok": True,
+        "short_ad_video": chosen,
+        "short_ad_placement": placement,
+        "short_advertise_enabled": enabled,
+    }
 
 
 @router.get("/telegram-targets")

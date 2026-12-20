@@ -444,5 +444,5 @@ def test_run_form_exposes_the_publicity_checkbox():
     assert html.count("do_add_pub: document.getElementById('addPub').checked") == 3
     # ...and a resume follows the item's recorded choice, not the form.
     assert "do_add_pub: null" in html
-    # Persisted across page loads so a refresh keeps Advertise checked.
-    assert "'addPub'" in html.split("const UI_STATE_IDS = [")[1].split("];")[0]
+    # Profile-scoped: the checkbox is restored from the profile's config.
+    assert "'addPub'" not in html.split("const UI_STATE_IDS = [")[1].split("];")[0]

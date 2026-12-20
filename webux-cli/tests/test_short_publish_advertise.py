@@ -127,23 +127,29 @@ def test_config_round_trips_ad_videos_and_choice(monkeypatch):
             "short_ad_videos": [" /ads/a.mp4 ", "/ads/b.mp4", "/ads/a.mp4", ""],
             "short_ad_video": "/ads/b.mp4",
             "short_ad_placement": "before_signature",
+            "short_advertise_enabled": True,
         })
         assert r.status_code == 200, r.text
         assert stored["short_ad_videos"] == ["/ads/a.mp4", "/ads/b.mp4"]
         assert stored["short_ad_video"] == "/ads/b.mp4"
         assert stored["short_ad_placement"] == "before_signature"
+        assert stored["short_advertise_enabled"] is True
 
         got = client.get("/config?profile=p1").json()
         assert got["short_ad_videos"] == ["/ads/a.mp4", "/ads/b.mp4"]
         assert got["short_ad_video"] == "/ads/b.mp4"
         assert got["short_ad_placement"] == "before_signature"
+        assert got["short_advertise_enabled"] is True
 
         r = client.post("/ad-choice?profile=p1", json={
             "ad_video": "/ads/a.mp4", "ad_placement": "first",
+            "advertise": False,
         })
         assert r.status_code == 200, r.text
         assert stored["short_ad_video"] == "/ads/a.mp4"
         assert stored["short_ad_placement"] == "first"
+        assert stored["short_advertise_enabled"] is False
+        assert r.json()["short_advertise_enabled"] is False
 
         # A removed selection falls back to the first configured ad.
         r = client.post("/config?profile=p1", json={
@@ -472,6 +478,8 @@ def test_run_form_advertise_gates_the_ad_selector():
     assert "async function saveAdChoice()" in HTML
     assert "/api/short_publish/ad-choice" in HTML
     assert "short_ad_videos" in HTML
-    # Advertise checkbox survives a page refresh via UI_STATE_IDS.
-    assert "'cutTime','removeSilence','burnSubtitles','useModal','addPub'" in HTML
-    assert "restoreUiState();\n  updateAdvertiseUI();" in HTML
+    assert "short_advertise_enabled" in HTML
+    assert "cb.checked = !!c.short_advertise_enabled" in HTML
+    assert "advertise: !!(document.getElementById('addPub') || {}).checked" in HTML
+    # The checkbox is profile-scoped in config, never a global UI blob.
+    assert "'addPub'" not in HTML.split("const UI_STATE_IDS = [")[1].split("];")[0]

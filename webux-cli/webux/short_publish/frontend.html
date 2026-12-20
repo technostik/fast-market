@@ -725,7 +725,8 @@ function updateAdvertiseUI() {
 async function saveAdChoice() {
   const body = {
     ad_video: (document.getElementById('adVideo') || {}).value || '',
-    ad_placement: (document.getElementById('adPlacement') || {}).value || 'first'
+    ad_placement: (document.getElementById('adPlacement') || {}).value || 'first',
+    advertise: !!(document.getElementById('addPub') || {}).checked
   };
   const prof = pageProfile();
   await fetch('/api/short_publish/ad-choice' + (prof ? '?profile=' + encodeURIComponent(prof) : ''), {
@@ -764,6 +765,8 @@ function applyAdConfig(c) {
   }
   const place = document.getElementById('adPlacement');
   if (place) place.value = c.short_ad_placement === 'before_signature' ? 'before_signature' : 'first';
+  const cb = document.getElementById('addPub');
+  if (cb) cb.checked = !!c.short_advertise_enabled;
   updateAdvertiseUI();
 }
 
@@ -779,7 +782,7 @@ const UI_STATE_KEY = 'fastmarket_short_publish_ui_v1';
 const UI_STATE_IDS = [
   'manualTitle','descPrefix','sourceUrls','skipUpload','cfgTranscriptMode',
   'normalizeVolume','doCharisma','addSignature','ignorePostPublish','privacy',
-  'cutTime','removeSilence','burnSubtitles','useModal','addPub'
+  'cutTime','removeSilence','burnSubtitles','useModal'
 ];
 
 function _uiState() {
@@ -2471,7 +2474,10 @@ async function init() {
     el.addEventListener('input', saveUiState);
   }
   const addPubEl = document.getElementById('addPub');
-  if (addPubEl) addPubEl.addEventListener('change', updateAdvertiseUI);
+  if (addPubEl) addPubEl.addEventListener('change', () => {
+    updateAdvertiseUI();
+    saveAdChoice();
+  });
 }
 init();
 </script>
