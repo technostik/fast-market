@@ -185,7 +185,7 @@ def register(plugin_manifests: dict) -> CommandManifest:
             click.echo("Error: No engines available.", err=True)
             ctx.exit(1)
 
-        actual_engine = engine or config.get("default_engine", "kokoro")
+        actual_engine = engine or config.get("default_engine", "neutts")
         if actual_engine not in plugins:
             click.echo(
                 f"Error: Unknown engine '{actual_engine}'. "

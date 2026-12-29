@@ -1,6 +1,6 @@
 # sound-agent
 
-AI sound generation CLI tool with TTS (Kokoro, Qwen3-TTS, Sesame csm-1b, ResembleAI chatterbox) and music generation (ACE-Step 1.5, MusicGen) support. Generate speech and music from text prompts using multiple engine plugins.
+AI sound generation CLI tool with TTS (NeuTTS Mini 1 by default, Kokoro, Qwen3-TTS, Sesame csm-1b, ResembleAI chatterbox) and music generation (ACE-Step 1.5, MusicGen) support. Generate speech and music from text prompts using multiple engine plugins.
 
 ## Installation
 
@@ -26,7 +26,7 @@ CUDA vLLM, Python 3.12) cannot share this environment. It runs in its own venv, 
 
 - Python 3.11 or higher
 - CUDA-compatible GPU recommended for Qwen3-TTS, ACE-Step and MusicGen
-- Kokoro works well on CPU
+- NeuTTS Mini 1 (default) and Kokoro run on CPU without a GPU
 
 ## Configuration
 
@@ -41,8 +41,19 @@ Configuration is stored in XDG-compliant paths under the `fast-market` namespace
 ```yaml
 # ~/.config/fast-market/sound/config.yaml
 
-default_engine: kokoro
+default_engine: neutts
 default_music_engine: acemusic
+
+neutts:
+  model: neuphonic/neutts-mini-1
+  language: en
+  voice: null              # null = built-in default voice for the language
+  seed: null
+  n_threads: 0             # 0 = automatic
+  telemetry: false         # anonymous usage counts off by default
+  revision: null
+  clone: null              # 5-8s reference recording for cloning
+  ref_text: null           # exact transcript of the recording (required with clone)
 
 kokoro:
   voice: am_michael*0.7,am_fenrir*0.3   # weighted voice mix
@@ -208,7 +219,7 @@ Synthesize speech from text using a TTS engine. Text can come from three sources
 | Option | Short | Description |
 |--------|-------|-------------|
 | `--file` | `-f` | Read text from a file |
-| `--engine` | `-e` | TTS engine: `kokoro`, `qwen3`, `csm` (English-only) or `chatterbox` (from config) |
+| `--engine` | `-e` | TTS engine: `neutts` (default), `kokoro`, `qwen3`, `csm` (English-only) or `chatterbox` |
 | `--voice` | `-v` | Voice spec (semantics depend on engine) |
 | `--speed` | `-s` | Playback speed, default 1.0 (kokoro only) |
 | `--output` | `-o` | Output path (default: workdir/speak\_\<timestamp\>.wav) |
@@ -218,6 +229,7 @@ Synthesize speech from text using a TTS engine. Text can come from three sources
 | `--format` | `-F` | Output format: `json` or `text` |
 
 **Voice semantics by engine:**
+- **neutts**: No named voice by default — the first built-in voice for `--language` is used. Set `--voice` to a built-in name (English: `amelia` or `oscar`; French: `camille` or `louis`; see the [voice list](https://github.com/neuphonic/neutts/blob/main/neutts/voices/VOICES.md)). Optional `--clone` + `--ref-text` clone a voice from a 5–8 s recording; encoded voices are cached under the sound cache and reused. `--speed` is ignored (the engine has no speed parameter); use `--accelerate` for pitch-preserving time-stretch.
 - **kokoro**: Weighted voice mix. Format: `name[*weight,...]`. Example: `am_michael*0.7,am_fenrir*0.3`. Weights are normalized to sum to 1.0. A single name like `am_michael` uses that voice directly. Use `--language` for multilingual TTS: `en`, `en-gb`, `es`, `fr`, `hi`, `it`, `pt`, `ja`, `zh`.
 - **qwen3**: Natural language voice description. Example: `"A soft, elegant French female voice"`. Use `--language` for multilingual generation: `en`, `zh`, `ja`, `ko`, `de`, `fr`, `ru`, `pt`, `es`, `it`.
 - **csm**: Numeric speaker id (csm-1b is English-only). Example: `0`. Optional `--clone` + `--ref-text` prepend a reference-voice context turn.
@@ -376,6 +388,16 @@ sound transcribe speech.wav --modal --format json
 ```
 
 ## Engines
+
+### NeuTTS Mini 1 (default TTS)
+- **Package**: `neutts>=2.0.1,<3.0.0` (core dependency, installed with sound-cli)
+- **Model**: `neuphonic/neutts-mini-1` (~80 MB, downloaded on first use)
+- **Hardware**: CPU-only, no PyTorch or GPU needed; output is mono at 24 kHz
+- **Languages**: English (including `en-GB` reading rules), French, German, Spanish, Portuguese, Italian, Korean, Chinese, Japanese
+- **Voices**: 22 built-in voices, or clone from a 5–8 s recording plus its exact transcript (`clone` + `ref_text`, or `--clone` + `--ref-text`). Encoded voices are cached at `~/.cache/fast-market/sound/neutts/`.
+- **First run**: accept the terms at [huggingface.co/neuphonic/neutts-mini-1](https://huggingface.co/neuphonic/neutts-mini-1), then authenticate with `hf auth login` (or set `HF_TOKEN`). The model package downloads the weights automatically; Japanese additionally downloads a 107 MB dictionary.
+- **Telemetry**: off by default (`neutts.telemetry: false`); set it to `true` to opt in to NeuTTS's anonymous usage counts.
+- **Licence**: model weights and voices use the [NeuTTS Open License 1.1](https://huggingface.co/neuphonic/neutts-mini-1/tree/main/LICENSE), not an Apache/MIT licence. Review it before redistributing the model or relying on it commercially.
 
 ### Kokoro (TTS)
 - **Package**: `kokoro>=0.9`

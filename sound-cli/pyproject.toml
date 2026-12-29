@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sound-agent"
 version = "0.1.0"
-description = "Sound generation CLI with TTS (Kokoro, Qwen3-TTS) and music generation (ACE-Step 1.5, MusicGen)"
+description = "Sound generation CLI with TTS (NeuTTS Mini 1, Kokoro, Qwen3-TTS) and music generation (ACE-Step 1.5, MusicGen)"
 requires-python = ">=3.11"
 dependencies = [
     "click>=8.1",
@@ -15,6 +15,7 @@ dependencies = [
     "torch>=2.0",
     "librosa>=0.10",
     "modal>=1.0",
+    "neutts>=2.0.1,<3.0.0",
 ]
 
 [project.optional-dependencies]
@@ -36,7 +37,7 @@ sound = "sound_entry:main"
 where = ["."]
 include = [
     "common*", "cli*", "core*",
-    "plugins*", "plugins.kokoro*", "plugins.qwen3*", "plugins.musicgen*",
+    "plugins*", "plugins.neutts*", "plugins.kokoro*", "plugins.qwen3*", "plugins.musicgen*",
     "plugins.acestep*", "plugins.acemusic*", "plugins.csm*", "plugins.chatterbox*",
     "commands*", "commands.speak*", "commands.music*", "commands.setup*", "commands.prosody*", "commands.charisma*",
     "commands.models*",

@@ -1,7 +1,7 @@
 # sound-agent
 
 ## Purpose
-AI sound generation CLI tool with TTS (Kokoro, Qwen3-TTS, Sesame csm-1b, ResembleAI chatterbox) and music generation (ACE-Step 1.5, ACE Music v1 Flash, MusicGen). Provides a modular plugin system for multiple sound generation engines with CLI commands.
+AI sound generation CLI tool with TTS (NeuTTS Mini 1 by default, Kokoro, Qwen3-TTS, Sesame csm-1b, ResembleAI chatterbox) and music generation (ACE-Step 1.5, ACE Music v1 Flash, MusicGen). Provides a modular plugin system for multiple sound generation engines with CLI commands.
 
 ## Architecture Overview
 
@@ -10,7 +10,7 @@ sound-cli/
 ├── sound_entry/           # CLI entry point (NOT cli/!)
 │   └── __init__.py        # Imports main from cli.main
 ├── core/                  # Core logic (models, config)
-├── plugins/               # Engine plugins (kokoro, qwen3, csm, chatterbox, acestep, acemusic, musicgen)
+├── plugins/               # Engine plugins (neutts, kokoro, qwen3, csm, chatterbox, acestep, acemusic, musicgen)
 ├── commands/              # CLI commands (speak, music, models, prosody, charisma, normalize-volume, segment, transcribe)
 └── common/                # Symlink to shared utilities
 ```
@@ -29,6 +29,7 @@ sound-cli/
 | File | Purpose |
 |------|---------|
 | `base.py` | `TTSPlugin` ABC, `MusicGenPlugin` ABC, `PluginManifest` |
+| `neutts/plugin.py` | `NeuTTSPlugin` - default CPU-only TTS, multilingual, built-in voices and cached voice cloning |
 | `kokoro/plugin.py` | `KokoroPlugin` - weighted voice mixing TTS |
 | `kokoro/register.py` | Declares kokoro plugin to the system |
 | `qwen3/plugin.py` | `Qwen3TTSPlugin` - dual-model voice design + cloning with stable reference caching |
@@ -64,6 +65,7 @@ sound-cli/
 
 ### Text-to-Speech
 - Accept text input with voice and speed parameters
+- Default engine: `neutts` (NeuTTS Mini 1, CPU-only, no PyTorch, 24 kHz mono). It has no speed parameter (`--speed` ignored; `--accelerate` still works) and disables NeuTTS telemetry unless `neutts.telemetry: true`. Cloning needs both `clone` and `ref_text`; encoded voices are cached at `<sound cache>/neutts/<hash>.mtv` keyed by model, language, transcript and recording bytes. The package and model need Hugging Face access: accept the model terms and run `hf auth login` once.
 - Support multiple TTS engines (kokoro with voice embeddings, qwen3 with voice design)
 - Weighted voice mixing for kokoro (e.g. `am_michael*0.7,am_fenrir*0.3`)
 - Natural language voice descriptions for qwen3
@@ -130,8 +132,19 @@ sound-cli/
 ```yaml
 # ~/.config/fast-market/sound/config.yaml
 
-default_engine: kokoro
+default_engine: neutts
 default_music_engine: acemusic
+
+neutts:
+  model: neuphonic/neutts-mini-1
+  language: en
+  voice: null              # null = built-in default voice for the language
+  seed: null
+  n_threads: 0             # 0 = automatic
+  telemetry: false
+  revision: null
+  clone: null              # 5-8s reference recording
+  ref_text: null           # exact transcript (required with clone)
 
 kokoro:
   voice: am_michael*0.7,am_fenrir*0.3
@@ -348,6 +361,7 @@ If weights are omitted, they are normalized equally. If only some have weights, 
 - `faster-whisper` - local + Modal transcription (`transcribe` extra); Modal image pre-downloads the `medium` model
 - `requests` - Groq + Cloudflare hosted transcription (`transcribe` extra)
 - `python-dotenv` - repo-root `.env` loading for API keys (`transcribe` extra)
+- `neutts` - NeuTTS Mini 1 TTS engine (core dependency, default engine; CPU-only)
 - `kokoro` - Kokoro TTS engine (optional)
 - `qwen-tts` - Qwen3-TTS engine (optional)
 - `transformers` - MusicGen model and ACE-Step text encoder (core dep)

@@ -6,8 +6,19 @@ from common.core.config import load_tool_config
 def _default_config() -> dict:
     """Return the built-in sound configuration defaults."""
     return {
-        "default_engine": "kokoro",
+        "default_engine": "neutts",
         "default_music_engine": "acemusic",
+        "neutts": {
+            "model": "neuphonic/neutts-mini-1",
+            "language": "en",
+            "voice": None,
+            "seed": None,
+            "n_threads": 0,
+            "telemetry": False,
+            "revision": None,
+            "clone": None,
+            "ref_text": None,
+        },
         "kokoro": {
             "voice": "am_michael*0.7,am_fenrir*0.3",
             "speed": 1.0,
