@@ -93,6 +93,7 @@ class GenerateRequest(BaseModel):
     exaggeration: float | None = None
     accelerate: float | None = None
     clone: str | None = None
+    ref_text: str | None = None
 
 
 # ── Introspection API ────────────────────────────────────────────────────────
@@ -167,6 +168,8 @@ async def generate(req: GenerateRequest):
         if not clone.is_file():
             raise HTTPException(status_code=400, detail=f"clone file not found: {clone}")
         argv += ["--clone", str(clone.resolve())]
+    if req.ref_text:
+        argv += ["--ref-text", req.ref_text]
 
     job_id = f"gen_{time.time()}"
     _jobs.add(job_id)

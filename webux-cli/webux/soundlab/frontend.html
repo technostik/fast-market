@@ -187,14 +187,16 @@
 <script>
 /* ── engine → visible parameter fields ─────────────────────────────────── */
 const FIELDS = [
-  { id:'voice',       label:'Voice',            ph:'engine default', engines:['kokoro','qwen3','csm'],
-    hint:{kokoro:'weighted mix: am_michael*0.7,am_fenrir*0.3', qwen3:'natural language description', csm:'numeric speaker id: 0, 1…'} },
-  { id:'language',    label:'Language',          ph:'engine default', engines:['kokoro','qwen3','csm','chatterbox'], list:['en','fr','es','de','it','pt','ja','ko','zh','ru'] },
+  { id:'voice',       label:'Voice',            ph:'engine default', engines:['neutts','kokoro','qwen3','csm'],
+    hint:{neutts:'built-in name (e.g. camille, oscar) or blank', kokoro:'weighted mix: am_michael*0.7,am_fenrir*0.3', qwen3:'natural language description', csm:'numeric speaker id: 0, 1…'} },
+  { id:'language',    label:'Language',          ph:'engine default', engines:['neutts','kokoro','qwen3','csm','chatterbox'], list:['en','en-gb','fr','es','de','it','pt','ja','ko','zh'] },
   { id:'speed',       label:'Speed',             ph:'1.0',            engines:['kokoro'], type:'number', step:'0.1', min:'0.25', max:'4' },
   { id:'exaggeration',label:'Exaggeration',      ph:'0.5',            engines:['csm','chatterbox'], type:'number', step:'0.1', min:'0', max:'2' },
-  { id:'accelerate',  label:'Accelerate',        ph:'1.0',            engines:['kokoro','qwen3','csm','chatterbox'], type:'number', step:'0.1', min:'0.25', max:'4' },
-  { id:'clone',       label:'Clone (audio path)',ph:'/path/to/ref.wav', engines:['qwen3','csm','chatterbox'],
-    hint:{chatterbox:'0-shot: reference audio only, no transcript'} },
+  { id:'accelerate',  label:'Accelerate',        ph:'1.0',            engines:['neutts','kokoro','qwen3','csm','chatterbox'], type:'number', step:'0.1', min:'0.25', max:'4' },
+  { id:'clone',       label:'Clone (audio path)',ph:'/path/to/ref.wav', engines:['neutts','qwen3','csm','chatterbox'], configOwned:true,
+    hint:{neutts:'5–8 s recording; also fill Reference transcript below', chatterbox:'0-shot: reference audio only, no transcript'} },
+  { id:'ref_text',    label:'Reference transcript', ph:'exact words spoken in the clone recording', engines:['neutts'], configOwned:true,
+    hint:{neutts:'required with Clone for NeuTTS'} },
 ];
 let ENGINE = '';
 let HISTORY = [];
@@ -253,11 +255,13 @@ function renderParams() {
     const hint = f.hint && f.hint[ENGINE] ? `<span class="lang">${f.hint[ENGINE]}</span>` : (f.list ? `<span class="lang">${f.list.join(', ')}…</span>` : '');
     const list = f.list ? `list="dl_${f.id}"` : '';
     const dl = f.list ? `<datalist id="dl_${f.id}">${f.list.map(x => `<option>${x}</option>`).join('')}</datalist>` : '';
-    const val = cfg[f.id] != null ? cfg[f.id] : '';
+    const raw = cfg[f.id] != null ? cfg[f.id] : '';
+    const val = String(raw).includes('null') ? '' : String(raw)
+      .replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
     return `<label>${f.label}
       <input id="p_${f.id}" type="${f.type||'text'}" placeholder="${f.ph}" ${list}
         ${f.step?`step="${f.step}"`:''} ${f.min?`min="${f.min}" max="${f.max}"`:''}
-        value="${String(val).includes('null') ? '' : val}">
+        value="${val}">
       ${hint}${dl}</label>`;
   }).join('');
 }
@@ -736,7 +740,12 @@ function restoreMusicForm() {
 /* ── form persistence (localStorage; engine config is server-side anyway) ─ */
 function saveForm() {
   const v = { engine: $('engine').value, text: $('text').value };
-  for (const f of FIELDS) { const el = $('p_'+f.id); if (el) v['p_'+f.id] = el.value; }
+  // clone/ref_text follow the server profile config: persisting a stale copy in
+  // localStorage would keep an old transcript paired with a changed reference.
+  for (const f of FIELDS) {
+    if (f.configOwned) continue;
+    const el = $('p_'+f.id); if (el) v['p_'+f.id] = el.value;
+  }
   localStorage.setItem('soundlab_form', JSON.stringify(v));
 }
 function restoreForm() {
@@ -744,7 +753,10 @@ function restoreForm() {
     const v = JSON.parse(localStorage.getItem('soundlab_form') || 'null');
     if (!v) return;
     $('text').value = v.text || '';
-    for (const f of FIELDS) { const el = $('p_'+f.id); if (el && v['p_'+f.id] != null) el.value = v['p_'+f.id]; }
+    for (const f of FIELDS) {
+      if (f.configOwned) continue;
+      const el = $('p_'+f.id); if (el && v['p_'+f.id] != null) el.value = v['p_'+f.id];
+    }
     if (v.engine && [...$('engine').options].some(o => o.value === v.engine)) { $('engine').value = v.engine; ENGINE = v.engine; renderParams(); }
   } catch {}
 }
