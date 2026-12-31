@@ -98,16 +98,59 @@ def _fetch_groq_segments(input_path: str, language: str) -> list[dict]:
     return result_segments
 
 
+def _tinyasr_config() -> dict:
+    """Best-effort load of video config `transcribe.tinyasr` settings."""
+    try:
+        from common.core.config import load_tool_config
+        from common.stt.tinyasr import settings_from_config
+        cfg = load_tool_config("video")
+        return settings_from_config({"transcribe": cfg.get("transcribe", {})})
+    except Exception:
+        from common.stt.tinyasr import settings_from_config
+        return settings_from_config({})
+
+
+def _transcribe_tinyasr_segments(input_path: str, language: str, progress_cb=None) -> list[dict]:
+    """Word-level transcription via local TinyASR (fr/en)."""
+    from common.stt.tinyasr import TinyASRError, transcribe_tinyasr
+
+    opts = _tinyasr_config()
+    try:
+        data = transcribe_tinyasr(
+            input_path,
+            language=language,
+            model_dir=opts["model_dir"],
+            binary=opts["binary"],
+            beam=opts["beam"],
+            threads=opts["threads"],
+            para=opts["para"],
+            progress_cb=progress_cb,
+        )
+    except TinyASRError as exc:
+        raise click.ClickException(str(exc)) from exc
+    return list(data.get("segments", []))
+
+
 def _transcribe_word_segments(
     input_path: str,
     language: str = "fr",
     model_size: str = "medium",
     progress_cb=None,
     use_groq: bool = False,
+    engine: str | None = None,
 ) -> list[dict]:
     """Word-level transcription shared by the JSON/ASS writers and multi-format runs."""
-    if use_groq:
+    effective = engine or ("groq" if use_groq else "local")
+    if effective == "groq":
         result_segments = _fetch_groq_segments(input_path, language)
+        if progress_cb:
+            try:
+                progress_cb(100, 100)
+            except Exception:
+                pass
+        return result_segments
+    if effective == "tinyasr":
+        result_segments = _transcribe_tinyasr_segments(input_path, language, progress_cb)
         if progress_cb:
             try:
                 progress_cb(100, 100)
@@ -162,6 +205,7 @@ def generate_karaoke_ass(
     max_line_chars: int = 35,
     progress_cb=None,
     use_groq: bool = False,
+    engine: str | None = None,
 ) -> None:
     """
     Transcribe video to ASS karaoke subtitles with word-level green/white highlighting.
@@ -169,7 +213,7 @@ def generate_karaoke_ass(
     If progress_cb is given it receives (current_pct, 100).
     """
     result_segments = _transcribe_word_segments(
-        input_path, language, model_size, progress_cb=progress_cb, use_groq=use_groq
+        input_path, language, model_size, progress_cb=progress_cb, use_groq=use_groq, engine=engine
     )
     _write_ass_segments(output_ass_path, result_segments, subtitle_size, max_line_chars)
 
@@ -289,10 +333,14 @@ def transcribe_to_srt(
     model_size: str = "medium",
     progress_cb=None,
     use_groq: bool = False,
+    engine: str | None = None,
 ) -> None:
     """Segment-level SRT transcription via faster_whisper (fallback: openai-whisper on CPU)."""
-    if use_groq:
-        result_segments = _fetch_groq_segments(input_path, language)
+    effective = engine or ("groq" if use_groq else "local")
+    if effective in ("groq", "tinyasr"):
+        result_segments = _transcribe_word_segments(
+            input_path, language, model_size, progress_cb=progress_cb, use_groq=use_groq, engine=effective
+        )
         segments = [
             {"start": s["start"], "end": s["end"], "text": s["text"]}
             for s in result_segments
@@ -356,10 +404,14 @@ def transcribe_to_txt(
     model_size: str = "medium",
     progress_cb=None,
     use_groq: bool = False,
+    engine: str | None = None,
 ) -> None:
     """Plain-text transcription (no timestamps) via faster_whisper."""
-    if use_groq:
-        result_segments = _fetch_groq_segments(input_path, language)
+    effective = engine or ("groq" if use_groq else "local")
+    if effective in ("groq", "tinyasr"):
+        result_segments = _transcribe_word_segments(
+            input_path, language, model_size, progress_cb=progress_cb, use_groq=use_groq, engine=effective
+        )
         lines = [s["text"].strip() for s in result_segments if s["text"].strip()]
         if progress_cb:
             try:
@@ -417,6 +469,7 @@ def transcribe_to_json(
     model_size: str = "medium",
     progress_cb=None,
     use_groq: bool = False,
+    engine: str | None = None,
 ) -> None:
     """Word-level timestamped JSON transcript: {language, text, words, segments}.
 
@@ -425,7 +478,7 @@ def transcribe_to_json(
     {start, end, text}. Local-only (no Modal branch).
     """
     result_segments = _transcribe_word_segments(
-        input_path, language, model_size, progress_cb=progress_cb, use_groq=use_groq
+        input_path, language, model_size, progress_cb=progress_cb, use_groq=use_groq, engine=engine
     )
     _write_json(output_path, result_segments, language)
 
@@ -522,6 +575,13 @@ def register(plugin_manifests: dict) -> CommandManifest:
     @click.option("--font-size", default=96, show_default=True, help="Font size (ASS only)")
     @click.option("--modal/--local", default=False, show_default=True, help="Run this step on Modal instead of locally.")
     @click.option("--use-groq", is_flag=True, default=False, help="Use Groq's whisper-large-v3 API instead of local faster-whisper (requires GROQ_API_KEY).")
+    @click.option(
+        "--engine", "-e",
+        type=click.Choice(["local", "groq", "tinyasr"]),
+        default=None,
+        help="Transcription engine: local faster-whisper, Groq whisper, or local TinyASR (fr/en). "
+             "Defaults to groq with --use-groq, else local.",
+    )
     def extract_transcript_cmd(
         input_file: str,
         output: str | None,
@@ -531,6 +591,7 @@ def register(plugin_manifests: dict) -> CommandManifest:
         font_size: int,
         modal: bool,
         use_groq: bool,
+        engine: str | None,
     ):
         """Transcribe a video to ASS karaoke, SRT, plain TXT, or word-level JSON subtitles.
 
@@ -540,6 +601,9 @@ def register(plugin_manifests: dict) -> CommandManifest:
         Defaults to srt when not specified. The json format is local-only and
         is the recommended input for `video remove-silence --use-transcript`.
         """
+        if use_groq and engine not in (None, "groq"):
+            raise click.ClickException("--use-groq conflicts with --engine " + str(engine))
+        engine_used = engine or ("groq" if use_groq else "local")
         input_path = Path(input_file).resolve()
         selected = _parse_formats(formats, output)
         outputs = _output_paths(input_path, output, selected)
@@ -557,7 +621,7 @@ def register(plugin_manifests: dict) -> CommandManifest:
                     "or request one format per remote run."
                 )
             segments = _transcribe_word_segments(
-                str(input_path), language, model, progress_cb=None, use_groq=use_groq
+                str(input_path), language, model, progress_cb=None, use_groq=use_groq, engine=engine_used
             )
             for fmt in selected:
                 output_path = outputs[fmt]
@@ -581,15 +645,17 @@ def register(plugin_manifests: dict) -> CommandManifest:
                     "--format json is local-only; drop --modal to use it."
                 )
             from commands.remote import run_remote_extract_transcript
-            run_remote_extract_transcript(input_path, output_path, fmt, language, model, font_size, use_groq)
+            run_remote_extract_transcript(
+                input_path, output_path, fmt, language, model, font_size, use_groq, engine=engine_used
+            )
         elif fmt == "ass":
-            generate_karaoke_ass(str(input_path), str(output_path), language, model, font_size, progress_cb=None, use_groq=use_groq)
+            generate_karaoke_ass(str(input_path), str(output_path), language, model, font_size, progress_cb=None, use_groq=use_groq, engine=engine_used)
         elif fmt == "srt":
-            transcribe_to_srt(str(input_path), str(output_path), language, model, progress_cb=None, use_groq=use_groq)
+            transcribe_to_srt(str(input_path), str(output_path), language, model, progress_cb=None, use_groq=use_groq, engine=engine_used)
         elif fmt == "json":
-            transcribe_to_json(str(input_path), str(output_path), language, model, progress_cb=None, use_groq=use_groq)
+            transcribe_to_json(str(input_path), str(output_path), language, model, progress_cb=None, use_groq=use_groq, engine=engine_used)
         else:
-            transcribe_to_txt(str(input_path), str(output_path), language, model, progress_cb=None, use_groq=use_groq)
+            transcribe_to_txt(str(input_path), str(output_path), language, model, progress_cb=None, use_groq=use_groq, engine=engine_used)
 
         click.echo(str(output_path))
 

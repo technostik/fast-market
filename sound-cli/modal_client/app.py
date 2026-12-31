@@ -1,4 +1,9 @@
 import modal
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_TINYASR_HF = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+_TINYASR_MODELS_DIR = "/root/.cache/fast-market/stt/tinyasr/models"
 
 APP_NAME = "fast-market"
 
@@ -14,7 +19,7 @@ def _download_whisper_model():
 
 base_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg")
+    .apt_install("ffmpeg", "build-essential", "curl", "ca-certificates", "git")
     .pip_install(
         "faster-whisper>=1.0",
         "librosa>=0.10",
@@ -22,6 +27,20 @@ base_image = (
         "soundfile>=0.12",
     )
     .run_function(_download_whisper_model)
+    .run_commands(
+        "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal",
+        "mkdir -p /opt/tinyasr-run/src",
+    )
+    .add_local_file(str(_REPO_ROOT / "tools" / "tinyasr-run" / "Cargo.toml"), "/opt/tinyasr-run/Cargo.toml")
+    .add_local_file(str(_REPO_ROOT / "tools" / "tinyasr-run" / "src" / "main.rs"), "/opt/tinyasr-run/src/main.rs")
+    .run_commands(
+        "BASH_ENV=/dev/null bash -lc 'source $HOME/.cargo/env && mkdir -p /opt/tinyasr-run/vendor && git clone --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr /opt/tinyasr-run/vendor/tinyasr && git -C /opt/tinyasr-run/vendor/tinyasr sparse-checkout init --cone && git -C /opt/tinyasr-run/vendor/tinyasr sparse-checkout set src include && git -C /opt/tinyasr-run/vendor/tinyasr checkout c2e03f26442ab2e4b9e14c3919a85eede2f86d84 && cd /opt/tinyasr-run && cargo build --release && install -m 0755 target/release/tinyasr-run /usr/local/bin/tinyasr-run'",
+        f"mkdir -p {_TINYASR_MODELS_DIR}",
+        f"curl -fsSL {_TINYASR_HF}/silero_vad.onnx.gz | gzip -dc > {_TINYASR_MODELS_DIR}/silero_vad.onnx",
+        f"curl -fsSL {_TINYASR_HF}/tinylid.bin.gz | gzip -dc > {_TINYASR_MODELS_DIR}/tinylid.bin",
+        f"curl -fsSL {_TINYASR_HF}/fr-de.tzf.gz | gzip -dc > {_TINYASR_MODELS_DIR}/fr-de.tzf",
+        f"curl -fsSL {_TINYASR_HF}/en-es-it-pt.tzf.gz | gzip -dc > {_TINYASR_MODELS_DIR}/en-es-it-pt.tzf",
+    )
 )
 
 

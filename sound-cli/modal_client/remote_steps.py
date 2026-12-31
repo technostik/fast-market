@@ -399,17 +399,134 @@ def _transcribe_local_impl(path: str, model_size: str, language: str) -> dict:
     return {"language": detected, "text": text, "segments": segments}
 
 
+# ── Transcription (TinyASR) ───────────────────────────────────────────────────
+
+
+_TINYASR_MODELS_DIR = "/root/.cache/fast-market/stt/tinyasr/models"
+_TINYASR_MODEL_BY_LANG = {
+    "fr": "fr-de.tzf",
+    "de": "fr-de.tzf",
+    "en": "en-es-it-pt.tzf",
+    "es": "en-es-it-pt.tzf",
+    "it": "en-es-it-pt.tzf",
+    "pt": "en-es-it-pt.tzf",
+}
+
+
+def _tinyasr_transcribe_impl(path: str, language: str) -> dict:
+    """Self-contained TinyASR transcription for Modal workers."""
+    import shutil
+    import subprocess
+
+    binary = shutil.which("tinyasr-run") or "/usr/local/bin/tinyasr-run"
+    if not os.path.exists(binary):
+        raise RuntimeError("tinyasr-run binary not found in Modal image")
+    with tempfile.NamedTemporaryFile(suffix=".f32", delete=False) as tmp:
+        pcm_path = tmp.name
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000",
+                "-f", "f32le", "-acodec", "pcm_f32le", pcm_path,
+            ],
+            check=True, capture_output=True,
+        )
+        detected = (language or "auto").strip().lower()
+        if detected in ("auto", ""):
+            proc = subprocess.run(
+                [
+                    binary, "--detect",
+                    "--lid", f"{_TINYASR_MODELS_DIR}/tinylid.bin",
+                    "--vad", f"{_TINYASR_MODELS_DIR}/silero_vad.onnx",
+                    "--candidates", "fr,en", "--input", pcm_path,
+                ],
+                capture_output=True, text=True,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"TinyASR language detection failed: {proc.stderr[-500:]}")
+            detected = str(json.loads(proc.stdout).get("language", "en")).lower()
+        model_file = _TINYASR_MODEL_BY_LANG.get(detected)
+        if not model_file:
+            raise RuntimeError(f"TinyASR does not support language {detected!r}")
+        threads = min(4, os.cpu_count() or 1)
+        proc = subprocess.run(
+            [
+                binary,
+                "--asr", f"{_TINYASR_MODELS_DIR}/{model_file}",
+                "--vad", f"{_TINYASR_MODELS_DIR}/silero_vad.onnx",
+                "--lang", detected,
+                "--beam", "4",
+                "--threads", str(threads),
+                "--input", pcm_path,
+            ],
+            capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"TinyASR failed: {proc.stderr[-500:]}")
+        raw = json.loads(proc.stdout)
+    finally:
+        Path(pcm_path).unlink(missing_ok=True)
+
+    segments = []
+    for seg in raw.get("segments", []) or []:
+        words = []
+        for w in seg.get("words", []) or []:
+            text = str(w.get("text", w.get("word", "")) or "").strip()
+            if not text:
+                continue
+            start = float(w.get("start", 0.0))
+            end = float(w.get("end", start + 0.001))
+            if end <= start:
+                end = start + 0.001
+            words.append({"word": text, "start": start, "end": end})
+        seg_words = words
+        text = str(seg.get("text", "") or "").strip()
+        if not seg_words and not text:
+            continue
+        start = float(seg.get("start", seg_words[0]["start"] if seg_words else 0.0))
+        end = float(seg.get("end", seg_words[-1]["end"] if seg_words else start + 0.001))
+        segments.append({"start": start, "end": end, "text": text, "words": seg_words})
+    if not segments:
+        raw_words = []
+        for w in raw.get("words", []) or []:
+            text = str(w.get("text", w.get("word", "")) or "").strip()
+            if not text:
+                continue
+            start = float(w.get("start", 0.0))
+            end = float(w.get("end", start + 0.001))
+            if end <= start:
+                end = start + 0.001
+            raw_words.append({"word": text, "start": start, "end": end})
+        if raw_words:
+            segments = [{
+                "start": raw_words[0]["start"],
+                "end": raw_words[-1]["end"],
+                "text": str(raw.get("text", "") or " ".join(w["word"] for w in raw_words)).strip(),
+                "words": raw_words,
+            }]
+    text = " ".join(s["text"] for s in segments if s["text"]).strip() or str(raw.get("text", "") or "").strip()
+    return {
+        "language": detected,
+        "text": text,
+        "segments": segments,
+        "words": [w for seg in segments for w in seg.get("words", [])],
+    }
+
+
 # ── Remote entry points ───────────────────────────────────────────────────────
 
 
 @app.function(image=base_image, timeout=1800)
 def remote_transcribe(
-    file_bytes: bytes, file_name: str, model_size: str = "medium", language: str = "auto"
+    file_bytes: bytes, file_name: str, model_size: str = "medium", language: str = "auto",
+    engine: str = "local",
 ) -> dict:
     with tempfile.TemporaryDirectory() as tmpdir:
         input_path = os.path.join(tmpdir, file_name)
         with open(input_path, "wb") as f:
             f.write(file_bytes)
+        if engine == "tinyasr":
+            return _tinyasr_transcribe_impl(input_path, language)
         return _transcribe_local_impl(input_path, model_size, language)
 
 

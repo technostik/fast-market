@@ -90,6 +90,13 @@ def _default_config() -> dict:
                 "api_token": None,
                 "model": "@cf/openai/whisper-large-v3-turbo",
             },
+            "tinyasr": {
+                "binary": None,
+                "model_dir": None,
+                "beam": 4,
+                "threads": None,
+                "para": False,
+            },
         },
         "output_format": "wav",
     }

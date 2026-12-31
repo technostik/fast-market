@@ -107,6 +107,12 @@ transcribe:
     account_id: null      # or CLOUDFLARE_ACCOUNT_ID env
     api_token: null       # or CLOUDFLARE_API_TOKEN env
     model: "@cf/openai/whisper-large-v3-turbo"
+  tinyasr:                 # local TinyASR engine (--engine tinyasr)
+    binary: null           # default: ~/.cache/fast-market/stt/tinyasr/bin/tinyasr-run
+    model_dir: null        # default: ~/.cache/fast-market/stt/tinyasr/models
+    beam: 4
+    threads: null
+    para: false
 
 output_format: wav
 ```
@@ -207,6 +213,7 @@ sound speak "こんにちは" -L ja
 | `sound transcribe speech.wav` | Transcribe audio to text (auto: groq > cloudflare > local) |
 | `sound transcribe talk.mp4 -F srt -o subs.srt` | Transcribe a video's audio track to SRT |
 | `sound transcribe speech.wav --modal` | Transcribe with faster-whisper on Modal |
+| `sound transcribe talk.mp4 -e tinyasr -l auto` | Local TinyASR (French/English; auto uses tinylid) |
 
 ### `sound speak [TEXT]`
 

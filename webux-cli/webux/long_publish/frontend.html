@@ -136,7 +136,13 @@
       <div class="row"><label>Transcript language</label><input id="cfgLang" type="text" value="fr"></div>
       <div class="row"><label>Transcript model</label><input id="cfgModel" type="text" value="medium"></div>
     </div>
-    <div class="checkrow"><input type="checkbox" id="cfgGroq"><label style="margin:0">Use Groq for transcript (vs local Whisper)</label></div>
+    <div class="row"><label>Transcript engine</label>
+      <select id="cfgTranscriptMode">
+        <option value="normal">Local Whisper</option>
+        <option value="groq">Groq API (whisper-large-v3)</option>
+        <option value="tinyasr">TinyASR (local, fr/en)</option>
+      </select>
+    </div>
     <div class="row"><label>Rhythm silence tuning (seconds; empty = video config default)</label></div>
     <div class="cols2">
       <div class="row"><label>Alignment tolerance</label><input id="cfgRhyTol" type="number" min="0" step="0.05" placeholder="0.3"></div>
@@ -349,7 +355,7 @@ async function loadConfig(){
   applyTelegramAlertDefaults(c);
   el('cfgLang').value = c.transcript_language||'fr';
   el('cfgModel').value = c.transcript_model||'medium';
-  el('cfgGroq').checked = (c.transcript_mode==='groq');
+  el('cfgTranscriptMode').value = c.transcript_mode||'normal';
   el('cfgRhyTol').value = c.rhythm_transcript_tolerance ?? '';
   el('cfgRhyParaThr').value = c.rhythm_paragraph_threshold ?? '';
   el('cfgRhyInline').value = c.rhythm_pause_inline ?? '';
@@ -496,7 +502,7 @@ async function saveConfig(){
     telegram_alert_target: el('cfgTelegramTarget').value,
     long_telegram_alert_template: el('cfgTelegramTemplate').value,
     modal_usage_url: el('cfgModalUrl').value,
-    transcript_mode: el('cfgGroq').checked ? 'groq' : 'normal',
+    transcript_mode: el('cfgTranscriptMode').value,
     transcript_model: el('cfgModel').value,
     transcript_language: el('cfgLang').value,
     rhythm_transcript_tolerance: numOrNull('cfgRhyTol'),
@@ -692,7 +698,7 @@ function startBody(){
     do_normalize_volume: el('doNormalize').checked,
     do_add_signature: (!el('doSignature').disabled && el('doSignature').checked),
     do_generate_thumbnail: el('doThumb').checked,
-    transcript_mode: el('cfgGroq').checked ? 'groq' : 'normal',
+    transcript_mode: el('cfgTranscriptMode').value,
     language: el('cfgLang').value,
     model: el('cfgModel').value,
     privacy: el('privacy').value,

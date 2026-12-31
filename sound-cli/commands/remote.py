@@ -5,7 +5,9 @@ from pathlib import Path
 import click
 
 
-def run_remote_transcribe(input_path: Path, model: str = "medium", language: str = "auto") -> dict:
+def run_remote_transcribe(
+    input_path: Path, model: str = "medium", language: str = "auto", engine: str = "local"
+) -> dict:
     try:
         from modal_client.app import app, spawn_and_get
         from modal_client.remote_steps import remote_transcribe
@@ -14,7 +16,7 @@ def run_remote_transcribe(input_path: Path, model: str = "medium", language: str
     click.echo("Running transcribe on Modal...", err=True)
     with app.run():
         result = spawn_and_get(
-            remote_transcribe, input_path.read_bytes(), input_path.name, model, language
+            remote_transcribe, input_path.read_bytes(), input_path.name, model, language, engine
         )
     return result
 

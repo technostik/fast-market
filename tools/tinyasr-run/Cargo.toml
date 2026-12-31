@@ -1,0 +1,18 @@
+[package]
+name = "tinyasr-run"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Thin CLI runner for TelegramMessenger/TinyASR used by fast-market STT"
+
+[[bin]]
+name = "tinyasr-run"
+path = "src/main.rs"
+
+[dependencies]
+tinyasr = { path = "vendor/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

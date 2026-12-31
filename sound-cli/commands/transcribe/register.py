@@ -13,6 +13,7 @@ from commands.transcribe.analysis import (
     transcribe_cloudflare,
     transcribe_groq,
     transcribe_local,
+    transcribe_tinyasr,
 )
 from common.cli.helpers import out
 from core.config import load_sound_config
@@ -40,13 +41,14 @@ def register(plugin_manifests: dict) -> CommandManifest:
         type=click.Choice(list(ENGINES)),
         default="auto",
         help="Transcription engine. auto = groq if GROQ_API_KEY set, else cloudflare if "
-             "CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN set, else local faster-whisper.",
+             "CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN set, else local faster-whisper. "
+             "tinyasr = local TinyASR (fr/en).",
     )
     @click.option(
         "--modal",
         is_flag=True,
         default=False,
-        help="Run faster-whisper on Modal remote infrastructure (ignores --engine).",
+        help="Run on Modal remote infrastructure (faster-whisper, or TinyASR when --engine tinyasr).",
     )
     @click.pass_context
     def transcribe_cmd(ctx, file, output, fmt, language, model, engine, modal):
@@ -55,7 +57,12 @@ def register(plugin_manifests: dict) -> CommandManifest:
 
         try:
             config = load_sound_config()
-            if modal:
+            if modal and engine == "tinyasr":
+                engine_used = "tinyasr"
+                from commands.remote import run_remote_transcribe
+
+                data = run_remote_transcribe(input_path, model, language, engine="tinyasr")
+            elif modal:
                 engine_used = "modal"
                 from commands.remote import run_remote_transcribe
 
@@ -73,6 +80,8 @@ def register(plugin_manifests: dict) -> CommandManifest:
                     data = transcribe_cloudflare(
                         str(input_path), language, account_id, api_token
                     )
+                elif engine_used == "tinyasr":
+                    data = transcribe_tinyasr(str(input_path), language, config)
                 else:
                     data = transcribe_local(str(input_path), model, language)
 

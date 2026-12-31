@@ -508,6 +508,8 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
             ]
             if job.transcript_mode == "groq":
                 json_cmd.append("--use-groq")
+            elif job.transcript_mode == "tinyasr":
+                json_cmd.extend(["--engine", "tinyasr"])
             if await _run_tracked(job, s1, *json_cmd):
                 return
             job.files["transcript_json"] = json_path
@@ -570,6 +572,8 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
                 cmd.append("--modal")
             if job.transcript_mode == "groq":
                 cmd.append("--use-groq")
+            elif job.transcript_mode == "tinyasr":
+                cmd.extend(["--engine", "tinyasr"])
             if await _run_tracked(job, s1, *cmd):
                 return
             s1.end_time = time.time()

@@ -142,6 +142,7 @@ Transcribe a video into karaoke-style ASS subtitles, SRT subtitles, plain text, 
 | `--font-size` | — | ASS font size | `96` |
 | `--modal` / `--local` | — | Run on Modal or locally | `--local` |
 | `--use-groq` | — | Use Groq `whisper-large-v3` instead of local `faster-whisper`; Modal SRT/TXT still use faster-whisper | off |
+| `--engine` | `-e` | Transcription engine: `local` (faster-whisper), `groq`, or `tinyasr` (local TinyASR, fr/en) | inferred from `--use-groq`, else `local` |
 
 Format selection follows this order: explicit `--format`, output-file extension, then `srt`. Repeat `--format` (or comma-separate it) to write several files from a single transcription, e.g. `video extract-transcript interview.mp4 -f json,txt`. With several formats, `-o` is a base path whose suffix is replaced by each format (`-o interview.json -f json,txt` → `interview.json` + `interview.txt`), and each final path is printed on stdout, one per line. Multi-format runs are local-only (drop `--modal`). ASS output uses word-level green/white highlighting; SRT and TXT contain segment-level or plain text. The `json` format is local-only and writes word-level timestamps (`{language, text, words:[{word,start,end}], segments:[{start,end,text}]}`); it is the recommended input for `video remove-silence --use-transcript`. Local `--use-groq` supports all four formats, but the current Modal implementation uses Groq only for ASS; Modal SRT and TXT requests are transcribed with worker-side `faster-whisper`.
 
@@ -152,7 +153,27 @@ video extract-transcript talk.mp4 -o captions.srt --font-size 72
 video extract-transcript talk.mp4 -o talk.json -f json
 video extract-transcript talk.mp4 --use-groq
 video extract-transcript talk.mp4 --modal
+video extract-transcript talk.mp4 -e tinyasr -l auto -o captions.ass
 ```
+
+Local TinyASR requires the helper built with `bash tools/tinyasr-run/build.sh`
+(Rust); models are downloaded to `~/.cache/fast-market/stt/tinyasr/models`.
+`--engine tinyasr` supports ASS/SRT/TXT/JSON locally and ASS/SRT/TXT on Modal;
+`--language auto` detects French or English with tinylid.
+
+### `video convert-transcript INPUT_JSON`
+
+Convert word-timestamped transcript JSON (TinyASR native output, or the JSON
+written by `extract-transcript -f json`) into `ass`, `srt`, `txt`, and/or
+`json` without re-transcribing.
+
+```bash
+video convert-transcript raw_tinyasr.json -o captions.ass
+video convert-transcript talk.json -o out -f ass,srt,txt --font-size 72
+```
+
+Defaults to ASS when no `--format`/extension is given. With several formats,
+`-o` is a base path (same convention as `extract-transcript`).
 
 ### `video burn-subtitles VIDEO_FILE ASS_FILE`
 

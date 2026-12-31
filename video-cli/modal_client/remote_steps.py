@@ -162,6 +162,158 @@ def remote_remove_silence(video_bytes: bytes, video_name: str, threshold: float 
     )
 
 
+_TINYASR_MODELS_DIR = "/root/.cache/fast-market/stt/tinyasr/models"
+_TINYASR_MODEL_BY_LANG = {
+    "fr": "fr-de.tzf", "de": "fr-de.tzf",
+    "en": "en-es-it-pt.tzf", "es": "en-es-it-pt.tzf",
+    "it": "en-es-it-pt.tzf", "pt": "en-es-it-pt.tzf",
+}
+
+
+def _tinyasr_transcribe_segments(input_path: str, language: str) -> tuple[list[dict], str]:
+    """Self-contained TinyASR word-level transcription for Modal workers."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    binary = shutil.which("tinyasr-run") or "/usr/local/bin/tinyasr-run"
+    if not os.path.exists(binary):
+        raise RuntimeError("tinyasr-run binary not found in Modal image")
+    with tempfile.NamedTemporaryFile(suffix=".f32", delete=False) as tmp:
+        pcm_path = tmp.name
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", input_path, "-vn", "-ac", "1", "-ar", "16000",
+                "-f", "f32le", "-acodec", "pcm_f32le", pcm_path,
+            ],
+            check=True, capture_output=True,
+        )
+        detected = (language or "auto").strip().lower()
+        if detected in ("auto", ""):
+            proc = subprocess.run(
+                [
+                    binary, "--detect",
+                    "--lid", f"{_TINYASR_MODELS_DIR}/tinylid.bin",
+                    "--vad", f"{_TINYASR_MODELS_DIR}/silero_vad.onnx",
+                    "--candidates", "fr,en", "--input", pcm_path,
+                ],
+                capture_output=True, text=True,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"TinyASR language detection failed: {proc.stderr[-500:]}")
+            detected = str(json.loads(proc.stdout).get("language", "en")).lower()
+        model_file = _TINYASR_MODEL_BY_LANG.get(detected)
+        if not model_file:
+            raise RuntimeError(f"TinyASR does not support language {detected!r}")
+        proc = subprocess.run(
+            [
+                binary,
+                "--asr", f"{_TINYASR_MODELS_DIR}/{model_file}",
+                "--vad", f"{_TINYASR_MODELS_DIR}/silero_vad.onnx",
+                "--lang", detected,
+                "--beam", "4",
+                "--threads", str(min(4, os.cpu_count() or 1)),
+                "--input", pcm_path,
+            ],
+            capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"TinyASR failed: {proc.stderr[-500:]}")
+        raw = json.loads(proc.stdout)
+    finally:
+        Path(pcm_path).unlink(missing_ok=True)
+
+    segments: list[dict] = []
+    for seg in raw.get("segments", []) or []:
+        words = []
+        for w in seg.get("words", []) or []:
+            text = str(w.get("text", w.get("word", "")) or "").strip()
+            if not text:
+                continue
+            start = float(w.get("start", 0.0))
+            end = float(w.get("end", start + 0.001))
+            if end <= start:
+                end = start + 0.001
+            words.append({"word": text, "start": start, "end": end})
+        text = str(seg.get("text", "") or "").strip()
+        if not words and not text:
+            continue
+        start = float(seg.get("start", words[0]["start"] if words else 0.0))
+        end = float(seg.get("end", words[-1]["end"] if words else start + 0.001))
+        if not text:
+            text = " ".join(w["word"] for w in words)
+        segments.append({"start": start, "end": end, "text": text, "words": words})
+
+    if not segments:
+        flat = []
+        for w in raw.get("words", []) or []:
+            text = str(w.get("text", w.get("word", "")) or "").strip()
+            if not text:
+                continue
+            start = float(w.get("start", 0.0))
+            end = float(w.get("end", start + 0.001))
+            if end <= start:
+                end = start + 0.001
+            flat.append({"word": text, "start": start, "end": end})
+        if flat:
+            segments = [{
+                "start": flat[0]["start"],
+                "end": flat[-1]["end"],
+                "text": str(raw.get("text", "") or " ".join(w["word"] for w in flat)).strip(),
+                "words": flat,
+            }]
+    return segments, detected
+
+
+def _tinyasr_extract_output(input_path: str, video_name: str, video_bytes: bytes, language: str, subtitle_size: int, output_format: str) -> dict:
+    from pathlib import Path as _P
+
+    segments, _ = _tinyasr_transcribe_segments(input_path, language)
+    if output_format == "ass":
+        out_path = input_path + ".ass"
+        _write_karaoke_ass_segments(segments, out_path, subtitle_size)
+        with open(out_path, "rb") as f:
+            ass_bytes = f.read()
+        return {
+            "video_bytes": video_bytes,
+            "video_name": video_name,
+            "ass_bytes": ass_bytes,
+            "ass_txt": _ass_to_plain_text(ass_bytes.decode("utf-8", errors="replace")),
+            "original_duration": None,
+            "final_duration": None,
+        }
+    if output_format == "srt":
+        def fmt_t(sec: float) -> str:
+            ms = int(round(sec * 1000))
+            h = ms // 3600000; ms %= 3600000
+            m = ms // 60000; ms %= 60000
+            s = ms // 1000; ms %= 1000
+            return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+        lines = []
+        for idx, seg in enumerate(segments, 1):
+            lines.append(str(idx))
+            lines.append(f"{fmt_t(seg['start'])} --> {fmt_t(seg['end'])}")
+            lines.append(str(seg.get("text", "")).strip())
+            lines.append("")
+        transcript_bytes = ("\n".join(lines).strip() + "\n").encode("utf-8")
+    elif output_format == "txt":
+        transcript_bytes = ("\n".join(str(s.get("text", "")).strip() for s in segments if s.get("text")).strip() + "\n").encode("utf-8")
+    else:
+        raise ValueError(f"unsupported output_format: {output_format}")
+    return {
+        "video_bytes": video_bytes,
+        "video_name": video_name,
+        "ass_bytes": b"",
+        "transcript_bytes": transcript_bytes,
+        "ass_txt": transcript_bytes.decode("utf-8", errors="replace"),
+        "original_duration": None,
+        "final_duration": None,
+    }
+
+
 @app.function(image=base_image, timeout=1800, secrets=[modal.Secret.from_dotenv()])
 def remote_extract_transcript(
     video_bytes: bytes,
@@ -171,7 +323,20 @@ def remote_extract_transcript(
     subtitle_size: int = 96,
     use_groq: bool = False,
     output_format: str = "ass",
+    engine: str = "local",
 ) -> dict:
+    import os
+    import tempfile
+
+    effective_engine = engine or ("groq" if use_groq else "local")
+    if effective_engine == "tinyasr":
+        with tempfile.TemporaryDirectory() as tmpdir:
+            input_path = os.path.join(tmpdir, video_name)
+            with open(input_path, "wb") as f:
+                f.write(video_bytes)
+            return _tinyasr_extract_output(
+                input_path, video_name, video_bytes, language, subtitle_size, output_format
+            )
     if output_format == "ass":
         return _run_media_pipeline_impl(
             video_bytes,
@@ -559,32 +724,8 @@ def _detect_silence_segments(
     return segments
 
 
-def _transcribe_to_ass(
-    input_path: str,
-    output_ass_path: str,
-    language: str,
-    model_size: str,
-    subtitle_size: int = 96,
-) -> None:
+def _write_karaoke_ass_segments(result_segments: list, output_ass_path: str, subtitle_size: int = 96) -> None:
     import re
-    from faster_whisper import WhisperModel
-
-    lang = language if language != "auto" else None
-    model = WhisperModel(model_size, device="cpu", compute_type="int8")
-    segments_iter, _ = model.transcribe(input_path, word_timestamps=True, language=lang)
-
-    result_segments = []
-    for seg in segments_iter:
-        word_list = [
-            {"word": w.word.strip(), "start": w.start, "end": w.end}
-            for w in (seg.words or [])
-        ]
-        result_segments.append({
-            "start": seg.start,
-            "end": seg.end,
-            "text": seg.text.strip(),
-            "words": word_list,
-        })
 
     primary_color = "&H0000FF00"
     secondary_color = "&H00FFFFFF"
@@ -670,6 +811,36 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     with open(output_ass_path, "w", encoding="utf-8") as f:
         f.write(ass_content)
+
+
+def _transcribe_to_ass(
+    input_path: str,
+    output_ass_path: str,
+    language: str,
+    model_size: str,
+    subtitle_size: int = 96,
+) -> None:
+    import re
+    from faster_whisper import WhisperModel
+
+    lang = language if language != "auto" else None
+    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    segments_iter, _ = model.transcribe(input_path, word_timestamps=True, language=lang)
+
+    result_segments = []
+    for seg in segments_iter:
+        word_list = [
+            {"word": w.word.strip(), "start": w.start, "end": w.end}
+            for w in (seg.words or [])
+        ]
+        result_segments.append({
+            "start": seg.start,
+            "end": seg.end,
+            "text": seg.text.strip(),
+            "words": word_list,
+        })
+
+    _write_karaoke_ass_segments(result_segments, output_ass_path, subtitle_size)
 
 
 def _groq_transcribe_to_ass(

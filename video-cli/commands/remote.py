@@ -31,6 +31,7 @@ def run_remote_extract_transcript(
     model: str,
     font_size: int,
     use_groq: bool = False,
+    engine: str = "local",
 ) -> dict:
     try:
         from modal_client.app import app, spawn_and_get
@@ -41,7 +42,7 @@ def run_remote_extract_transcript(
     with app.run():
         result = spawn_and_get(
             remote_extract_transcript,
-            input_path.read_bytes(), input_path.name, language, model, font_size, use_groq, fmt,
+            input_path.read_bytes(), input_path.name, language, model, font_size, use_groq, fmt, engine,
         )
     if fmt in {"srt", "txt"}:
         output_path.write_bytes(result.get("transcript_bytes", b""))

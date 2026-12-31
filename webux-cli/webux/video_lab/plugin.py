@@ -664,6 +664,8 @@ async def _run_job_core(job: LabJob) -> None:
         ]
         if job.transcript_engine == "groq":
             cmd.append("--use-groq")
+        elif job.transcript_engine == "tinyasr":
+            cmd.extend(["--engine", "tinyasr"])
         if job.use_modal and not job.local_only_transcription:
             cmd.append("--modal")
         elif job.use_modal and job.local_only_transcription:
@@ -1017,6 +1019,8 @@ def _build_steps(req: StartRequest) -> list[LabStep]:
         label = f"Extract subtitles ({' + '.join(formats)})"
         if req.transcript_engine == "groq":
             label += " · Groq"
+        elif req.transcript_engine == "tinyasr":
+            label += " · TinyASR"
         steps.append(LabStep(label))
     return steps
 
@@ -1040,10 +1044,10 @@ async def start(req: StartRequest):
     source = _validate_source(req.source, profile)
 
     engine = (req.transcript_engine or "local").strip().lower()
-    if engine not in ("local", "groq"):
+    if engine not in ("local", "groq", "tinyasr"):
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown transcript engine {req.transcript_engine!r}; expected 'local' or 'groq'",
+            detail=f"Unknown transcript engine {req.transcript_engine!r}; expected 'local', 'groq' or 'tinyasr'",
         )
     operations = _operations(req)
     if not operations:

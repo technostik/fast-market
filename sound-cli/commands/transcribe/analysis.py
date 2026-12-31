@@ -12,7 +12,7 @@ import click
 GROQ_MODEL = "whisper-large-v3-turbo"
 CLOUDFLARE_MODEL = "@cf/openai/whisper-large-v3-turbo"
 
-ENGINES = ("auto", "local", "groq", "cloudflare", "modal")
+ENGINES = ("auto", "local", "groq", "cloudflare", "tinyasr", "modal")
 
 
 def _load_env() -> None:
@@ -192,6 +192,31 @@ def transcribe_groq(path: str, language: str, model: str = GROQ_MODEL) -> dict:
         "text": text,
         "segments": segments,
     }
+
+
+# ── Local TinyASR (https://huggingface.co/TelegramMessenger/TinyASR) ──────────
+
+
+def transcribe_tinyasr(path: str, language: str, config: dict | None = None) -> dict:
+    from common.stt.tinyasr import (
+        TinyASRError,
+        settings_from_config,
+        transcribe_tinyasr as _run_tinyasr,
+    )
+
+    opts = settings_from_config(config)
+    try:
+        return _run_tinyasr(
+            path,
+            language=language,
+            model_dir=opts["model_dir"],
+            binary=opts["binary"],
+            beam=opts["beam"],
+            threads=opts["threads"],
+            para=opts["para"],
+        )
+    except TinyASRError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 # ── Cloudflare Workers AI (@cf/openai/whisper-large-v3-turbo) ────────────────

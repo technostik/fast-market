@@ -30,6 +30,7 @@ packages = [
     "commands.cut",
     "commands.short_extractor",
     "commands.extract_transcript",
+    "commands.convert_transcript",
     "commands.burn_subtitles",
     "commands.concat",
     "commands.podcast",

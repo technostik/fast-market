@@ -172,6 +172,7 @@
             <select id="transcriptEngine">
               <option value="local">Local Whisper</option>
               <option value="groq">Groq API (whisper-large-v3)</option>
+              <option value="tinyasr">TinyASR (local, fr/en)</option>
             </select>
           </label>
           <label style="flex:1; min-width:120px;">Whisper model
@@ -442,11 +443,15 @@ async function saveSilenceDefaults(){
 }
 
 function updateEngineUi(){
-  const groq = document.getElementById('transcriptEngine').value === 'groq';
-  document.getElementById('model').disabled = groq;
-  document.getElementById('engineHint').textContent = groq
-    ? 'Groq uses whisper-large-v3 (fixed). Requires GROQ_API_KEY. Modal is ASS-only, so JSON/TXT and multi-format runs stay local.'
-    : 'Local faster-whisper. Modal can offload silence removal and ASS transcription.';
+  const engine = document.getElementById('transcriptEngine').value;
+  document.getElementById('model').disabled = engine !== 'local';
+  if (engine === 'groq') {
+    document.getElementById('engineHint').textContent = 'Groq uses whisper-large-v3 (fixed). Requires GROQ_API_KEY. Modal is ASS-only, so JSON/TXT and multi-format runs stay local.';
+  } else if (engine === 'tinyasr') {
+    document.getElementById('engineHint').textContent = 'Local TinyASR (French/English). Fast, no API key. JSON runs stay local; ASS can run on Modal.';
+  } else {
+    document.getElementById('engineHint').textContent = 'Local faster-whisper. Modal can offload silence removal and ASS transcription.';
+  }
 }
 
 function fmtDuration(secs){
@@ -483,7 +488,7 @@ async function loadConfig(force){
   const mindur = document.getElementById('silenceMinDuration');
   if (force || !lang.value) lang.value = cfg.language || 'fr';
   if (force || !('transcriptEngine' in _uiState())){
-    engine.value = cfg.transcript_mode === 'groq' ? 'groq' : 'local';
+    engine.value = ['groq','tinyasr'].includes(cfg.transcript_mode) ? cfg.transcript_mode : 'local';
   }
   if (force || !('model' in _uiState())) setModel(cfg.model || 'medium');
   if (force || !('silenceThreshold' in _uiState())){
