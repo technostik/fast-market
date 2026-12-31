@@ -114,6 +114,7 @@ tools/install-all-cli.sh
 | `corpus` | `corpus-cli/webux/corpus/` | Corpus |
 | `corpus_browser` | `corpus-cli/webux/corpus_browser/` | Corpus Browser |
 | `short_publish` | `webux-cli/webux/short_publish/` | Publish |
+| `youtube_lab` | `webux-cli/webux/youtube_lab/` | YouTube Lab |
 
 ---
 

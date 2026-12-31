@@ -1,0 +1,382 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Webux YouTube Lab</title>
+  <style>
+    /* Theme vars (:root) are injected by the webux hub. Use var(--*) only. */
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:1100px; margin:0 auto; padding:20px 16px 60px; }
+    .card { background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:16px; }
+    .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    .spread { justify-content:space-between; }
+    label { font-size:12px; color:var(--text-dim); display:flex; flex-direction:column; gap:4px; }
+    input, select, textarea {
+      background:var(--bg); color:var(--text); border:1px solid var(--border);
+      border-radius:4px; padding:8px; font-size:14px; box-sizing:border-box;
+    }
+    input:focus, select:focus, textarea:focus { outline:none; border-color:var(--accent); }
+    textarea { width:100%; resize:vertical; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; line-height:1.45; }
+    button { padding:9px 16px; border:1px solid var(--border); background:var(--bg); color:var(--text); border-radius:4px; cursor:pointer; font-size:14px; }
+    button:hover { border-color:var(--accent); }
+    button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+    button.primary:disabled, button:disabled { opacity:.5; cursor:not-allowed; }
+    .hint { font-size:12px; color:var(--text-dim); margin-top:6px; }
+    .hint.warn { color:var(--error, #f66); }
+    .controls { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:10px; margin-top:12px; }
+    .hidden { display:none !important; }
+    .progress-track { height:8px; background:var(--bg); border:1px solid var(--border); border-radius:4px; overflow:hidden; margin-top:10px; }
+    .progress-fill { height:100%; width:0%; background:var(--accent); transition:width .25s ease; }
+    #statusLine { font-size:13px; }
+    #statusLine.err { color:var(--error, #f66); }
+    #statusLine.ok { color:var(--success, #7c7); }
+    .items { display:flex; flex-direction:column; gap:5px; margin-top:12px; }
+    .item { display:flex; gap:8px; align-items:baseline; border:1px solid var(--border); border-radius:6px; padding:6px 9px; font-size:12px; background:var(--bg); }
+    .item .icon { width:16px; text-align:center; flex-shrink:0; }
+    .item .body { flex:1; min-width:0; }
+    .item .url { color:var(--link); text-decoration:none; word-break:break-all; }
+    .item .title { color:var(--text); font-size:13px; margin-top:1px; }
+    .item .err { color:var(--error, #f66); font-size:11px; margin-top:2px; word-break:break-word; }
+    .item .meta { color:var(--text-dim); font-size:11px; margin-top:1px; }
+    .item.done { border-color:var(--success, #7c7); }
+    .item.error { border-color:var(--error, #f66); }
+    .item.running { border-color:var(--accent); }
+    .item.skipped { opacity:.65; }
+    .pill { display:inline-block; font-size:10px; color:var(--text-dim); border:1px solid var(--border); border-radius:10px; padding:1px 6px; margin-left:6px; vertical-align:middle; }
+    #output { min-height:340px; margin-top:10px; }
+    #copyMsg { font-size:12px; color:var(--success, #7c7); }
+  </style>
+</head>
+<body>
+<div class="wrap profile-surface">
+  <div class="card">
+    <div style="font-size:17px; font-weight:700;">📺 YouTube Lab</div>
+    <div class="hint">Paste a list of YouTube URLs (videos and Shorts), one per line. Each video is transcribed and all transcripts land in one textarea, ready to copy-paste. Captions are used when available; otherwise the audio is downloaded and transcribed with your chosen engine.</div>
+  </div>
+
+  <div class="card">
+    <label for="urls">YouTube URLs (one per line)</label>
+    <textarea id="urls" rows="7" spellcheck="false" placeholder="https://www.youtube.com/watch?v=...
+https://youtube.com/shorts/...
+https://youtu.be/..."></textarea>
+
+    <div class="controls">
+      <label for="method">Method
+        <select id="method"></select>
+      </label>
+      <label for="engine">Transcription engine (missing captions / always)
+        <select id="engine"></select>
+      </label>
+      <label for="language">Language
+        <input type="text" id="language" value="auto" placeholder="auto, fr, en…">
+      </label>
+      <label for="model" id="modelRow">Whisper model
+        <select id="model">
+          <option value="tiny">tiny</option>
+          <option value="base">base</option>
+          <option value="small">small</option>
+          <option value="medium" selected>medium</option>
+          <option value="large-v3">large-v3</option>
+        </select>
+      </label>
+    </div>
+    <div class="hint" id="engineHint"></div>
+
+    <div class="row" style="margin-top:14px;">
+      <button type="button" class="primary" id="startBtn">Transcribe</button>
+      <button type="button" id="clearBtn">Clear</button>
+      <span id="statusLine"></span>
+    </div>
+  </div>
+
+  <div class="card hidden" id="progressCard">
+    <div class="row spread">
+      <div id="progressLabel" style="font-size:13px; font-weight:600;"></div>
+      <div class="hint" id="elapsedLabel" style="margin:0;"></div>
+    </div>
+    <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+    <div class="hint" id="currentLabel"></div>
+    <div class="items" id="itemList"></div>
+  </div>
+
+  <div class="card">
+    <div class="row spread">
+      <div style="font-size:15px; font-weight:600;">Transcripts</div>
+      <div class="row">
+        <span id="copyMsg"></span>
+        <button type="button" id="copyBtn">Copy all</button>
+      </div>
+    </div>
+    <textarea id="output" rows="18" spellcheck="false" placeholder="Transcripts will appear here…"></textarea>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const API = 'api/youtube_lab';
+const STORE_KEY = 'youtube_lab_state';
+
+let enginesInfo = { engines: [], methods: [], captions_ready: true };
+let jobId = null;
+let pollTimer = null;
+let lastText = '';
+
+function loadState() {
+  try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function saveState(patch) {
+  const state = Object.assign(loadState(), patch);
+  localStorage.setItem(STORE_KEY, JSON.stringify(state));
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function setStatus(text, cls) {
+  const el = $('statusLine');
+  el.textContent = text || '';
+  el.className = cls || '';
+}
+
+function renderEngineOptions() {
+  const saved = loadState();
+  const methodSel = $('method');
+  const methodIds = (enginesInfo.methods || []).map((m) => m.id);
+  if (methodSel.options.length === 0) {
+    (enginesInfo.methods || []).forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      methodSel.appendChild(opt);
+    });
+  }
+  const engineSel = $('engine');
+  if (engineSel.options.length === 0) {
+    (enginesInfo.engines || []).forEach((e) => {
+      const opt = document.createElement('option');
+      opt.value = e.id;
+      opt.textContent = e.label + (e.ready ? '' : ' ⚠');
+      opt.title = e.hint;
+      engineSel.appendChild(opt);
+    });
+  }
+  if (saved.method && methodIds.includes(saved.method)) methodSel.value = saved.method;
+  if (saved.engine) engineSel.value = saved.engine;
+  if (!engineSel.value && engineSel.options.length) engineSel.value = 'tinyasr';
+  updateEngineHint();
+}
+
+function updateEngineHint() {
+  const id = $('engine').value;
+  const info = (enginesInfo.engines || []).find((e) => e.id === id);
+  const hint = $('engineHint');
+  if (!info) { hint.textContent = ''; return; }
+  let text = info.hint + '.';
+  let warn = false;
+  if (!info.ready) {
+    text += ' ⚠ Not ready in this environment — install or configure it before using this engine.';
+    warn = true;
+  }
+  if ($('method').value !== 'engine' && !enginesInfo.captions_ready) {
+    text += ' ⚠ youtube CLI not found in PATH: captions lookup will fail and fall back to the engine.';
+    warn = true;
+  }
+  hint.textContent = text;
+  hint.className = 'hint' + (warn ? ' warn' : '');
+  $('modelRow').classList.toggle('hidden', !['auto', 'local', 'modal'].includes(id));
+}
+
+function itemIcon(item) {
+  if (item.status === 'done') return '✅';
+  if (item.status === 'error') return '❌';
+  if (item.status === 'skipped') return '⏭';
+  if (item.status === 'running') return '⏳';
+  return '○';
+}
+
+function renderProgress(data) {
+  $('progressCard').classList.remove('hidden');
+  const total = data.total || 0;
+  const done = data.done || 0;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  $('progressFill').style.width = pct + '%';
+  const failed = data.failed || 0;
+  const ok = data.succeeded || 0;
+  $('progressLabel').textContent =
+    `${done} / ${total} — ${ok} ok` + (failed ? `, ${failed} failed` : '');
+  $('elapsedLabel').textContent = data.elapsed_seconds != null ? `${data.elapsed_seconds}s` : '';
+  $('currentLabel').textContent =
+    data.status === 'running' && data.current ? 'Working on: ' + data.current : '';
+
+  const list = $('itemList');
+  list.innerHTML = '';
+  (data.items || []).forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'item ' + item.status;
+    const src = item.source ? `<span class="pill">${esc(item.source)}</span>` : '';
+    const meta = item.chars ? `<span class="pill">${item.chars} chars</span>` : '';
+    const step = item.status === 'running' && item.step ? ` · ${esc(item.step)}…` : '';
+    const err = item.error ? `<div class="err">${esc(item.error)}</div>` : '';
+    row.innerHTML =
+      `<div class="icon">${itemIcon(item)}</div>` +
+      `<div class="body">` +
+        `<a class="url" href="${esc(item.url)}" target="_blank" rel="noopener">${esc(item.url)}</a>${src}${meta}${step}` +
+        (item.title ? `<div class="title">${esc(item.title)}</div>` : '') +
+        err +
+      `</div>`;
+    list.appendChild(row);
+  });
+}
+
+function setOutput(text) {
+  if (text === lastText) return;
+  lastText = text;
+  $('output').value = text || '';
+  saveState({ output: $('output').value });
+}
+
+function setRunning(running) {
+  $('startBtn').disabled = running;
+  $('startBtn').textContent = running ? 'Transcribing…' : 'Transcribe';
+}
+
+async function poll() {
+  if (!jobId) return;
+  clearTimeout(pollTimer);
+  try {
+    const r = await fetch(`${API}/status/${encodeURIComponent(jobId)}`);
+    const data = await r.json();
+    if (data.gone) {
+      jobId = null;
+      setRunning(false);
+      setStatus('Previous job was lost (server restarted).', 'err');
+      return;
+    }
+    renderProgress(data);
+    setOutput(data.text || '');
+    if (data.status === 'running') {
+      pollTimer = setTimeout(poll, 1000);
+    } else {
+      jobId = null;
+      setRunning(false);
+      $('currentLabel').textContent = '';
+      const failed = data.failed || 0;
+      if (failed) setStatus(`Done — ${failed} failed (see list above).`, 'err');
+      else setStatus('Done.', 'ok');
+    }
+  } catch (e) {
+    setStatus('Connection error while polling status…', 'err');
+    pollTimer = setTimeout(poll, 2000);
+  }
+}
+
+async function start() {
+  const urls = $('urls').value;
+  if (!urls.trim()) { setStatus('Paste at least one YouTube URL.', 'err'); return; }
+  setRunning(true);
+  setStatus('');
+  $('copyMsg').textContent = '';
+  const body = {
+    urls,
+    method: $('method').value || 'captions_first',
+    engine: $('engine').value || 'tinyasr',
+    language: $('language').value.trim() || 'auto',
+    model: $('model').value || 'medium',
+  };
+  saveState({ urls, method: body.method, engine: body.engine, language: body.language, model: body.model });
+  try {
+    const r = await fetch(`${API}/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      setStatus(data.detail || 'Failed to start job.', 'err');
+      setRunning(false);
+      return;
+    }
+    jobId = data.job_id;
+    saveState({ jobId });
+    setOutput('');
+    $('progressCard').classList.remove('hidden');
+    $('itemList').innerHTML = '';
+    $('progressLabel').textContent = `0 / ${data.total || 0}`;
+    $('progressFill').style.width = '0%';
+    poll();
+  } catch (e) {
+    setStatus('Failed to start job: ' + e, 'err');
+    setRunning(false);
+  }
+}
+
+async function copyAll() {
+  const text = $('output').value || '';
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    $('output').select();
+    document.execCommand('copy');
+  }
+  $('copyMsg').textContent = 'Copied!';
+  setTimeout(() => { $('copyMsg').textContent = ''; }, 1500);
+}
+
+function clearAll() {
+  if (pollTimer) clearTimeout(pollTimer);
+  jobId = null;
+  $('urls').value = '';
+  $('output').value = '';
+  lastText = '';
+  $('progressCard').classList.add('hidden');
+  $('itemList').innerHTML = '';
+  setStatus('');
+  setRunning(false);
+  saveState({ urls: '', output: '', jobId: null });
+}
+
+async function init() {
+  const saved = loadState();
+  $('urls').value = saved.urls || '';
+  $('language').value = saved.language || 'auto';
+  $('model').value = saved.model || 'medium';
+  $('output').value = saved.output || '';
+  lastText = saved.output || '';
+
+  try {
+    const r = await fetch(`${API}/engines`);
+    enginesInfo = await r.json();
+  } catch (e) {
+    enginesInfo = { engines: [], methods: [], captions_ready: true };
+  }
+  renderEngineOptions();
+  if (saved.method) $('method').value = saved.method;
+  if (saved.language) $('language').value = saved.language;
+  if (saved.model) $('model').value = saved.model;
+  updateEngineHint();
+
+  $('startBtn').onclick = start;
+  $('clearBtn').onclick = clearAll;
+  $('copyBtn').onclick = copyAll;
+  $('engine').onchange = () => { updateEngineHint(); saveState({ engine: $('engine').value }); };
+  $('method').onchange = () => { updateEngineHint(); saveState({ method: $('method').value }); };
+  $('urls').oninput = () => saveState({ urls: $('urls').value });
+  $('language').onchange = () => saveState({ language: $('language').value });
+  $('model').onchange = () => saveState({ model: $('model').value });
+  $('output').oninput = () => { lastText = $('output').value; saveState({ output: $('output').value }); };
+
+  if (saved.jobId) {
+    jobId = saved.jobId;
+    setRunning(true);
+    poll();
+  }
+}
+init();
+</script>
+</body>
+</html>

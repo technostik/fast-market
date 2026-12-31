@@ -32,6 +32,7 @@ usage = "webux.usage.register:register"
 charisma = "webux.charisma.register:register"
 soundlab = "webux.soundlab.register:register"
 video_lab = "webux.video_lab.register:register"
+youtube_lab = "webux.youtube_lab.register:register"
 
 [tool.setuptools]
 packages = [
@@ -50,6 +51,7 @@ packages = [
     "webux.charisma",
     "webux.soundlab",
     "webux.video_lab",
+    "webux.youtube_lab",
     "commands",
     "commands.serve",
 ]
