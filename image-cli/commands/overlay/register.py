@@ -102,7 +102,19 @@ def register(plugin_manifests: dict) -> CommandManifest:
         "--overlay-offset",
         type=int,
         default=None,
-        help="Shift text + band downward by this %% of image height (e.g. 10 = +10%%)",
+        help="Legacy: shift both text and band by this % of image height (+ down, - up)",
+    )
+    @click.option(
+        "--overlay-offset-text",
+        type=int,
+        default=None,
+        help="Shift the title text by this % of image height relative to its default (negative = up, 0 = default)",
+    )
+    @click.option(
+        "--overlay-offset-band",
+        type=int,
+        default=None,
+        help="Shift the background band by this % of image height relative to its default (negative = up, 0 = default)",
     )
     @click.option(
         "--format",
@@ -128,6 +140,8 @@ def register(plugin_manifests: dict) -> CommandManifest:
         overlay_band_size,
         overlay_size_pct,
         overlay_offset,
+        overlay_offset_text,
+        overlay_offset_band,
         fmt,
     ):
         """Add superimposed text (a title) onto an existing IMAGE."""
@@ -150,7 +164,14 @@ def register(plugin_manifests: dict) -> CommandManifest:
             style=overlay_style or config.overlay.style,
             band_size=overlay_band_size or config.overlay.band_size,
             size_pct=overlay_size_pct if overlay_size_pct is not None else config.overlay.size_pct,
-            offset_pct=overlay_offset if overlay_offset is not None else config.overlay.offset_pct,
+            offset_text_pct=(
+                overlay_offset_text if overlay_offset_text is not None
+                else (overlay_offset if overlay_offset is not None else config.overlay.offset_text_pct)
+            ),
+            offset_band_pct=(
+                overlay_offset_band if overlay_offset_band is not None
+                else (overlay_offset if overlay_offset is not None else config.overlay.offset_band_pct)
+            ),
         )
 
         src = Image.open(image)

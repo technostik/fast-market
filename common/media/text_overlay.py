@@ -26,7 +26,13 @@ class TextOverlayConfig:
     style: str = "normal"  # normal / bold / italic / bold-italic
     band_size: int = 8  # band height as % of image height (band effect only)
     size_pct: float = 100  # font size multiplier vs the resolved default (100 = unchanged)
-    offset_pct: int = 0  # shift text + band downward by this % of image height
+    # Legacy single shift (applies to both text and band when the dedicated
+    # offsets below are None). Positive moves down, negative moves up.
+    offset_pct: int = 0
+    # Independent vertical offsets in % of image height, relative to the
+    # default position. None = fall back to the legacy offset_pct.
+    offset_text_pct: int | None = None
+    offset_band_pct: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -42,6 +48,8 @@ class TextOverlayConfig:
             "band_size": self.band_size,
             "size_pct": self.size_pct,
             "offset_pct": self.offset_pct,
+            "offset_text_pct": self.offset_text_pct,
+            "offset_band_pct": self.offset_band_pct,
         }
 
 # Where we look for font files when a family name is requested.
@@ -361,6 +369,7 @@ def apply_text_overlay(
     font_family: str | None = None,
     font_style: str | None = None,
     subtitle: str = "",
+    clamp: bool = False,
 ) -> Image.Image:
     """Superimpose ``cfg.text`` onto ``image`` and return a new image.
 
@@ -369,6 +378,18 @@ def apply_text_overlay(
 
     A non-empty ``subtitle`` is a second pass: the same family and style,
     one third smaller, top-centered, with no band and no offset.
+
+    ``offset_text_pct`` moves the text (and its box/shadow) vertically while
+    ``offset_band_pct`` moves the band independently; both are percentages of
+    the image height relative to their default position (positive = down,
+    negative = up, 0 = default). When unset, the legacy ``offset_pct`` applies
+    to both.
+
+    When ``clamp`` is true a legacy single ``offset_pct`` (when the dedicated
+    offsets are unset) is kept inside the frame so old configs cannot push a
+    bottom-anchored title/band off-screen on tall portrait canvases. Explicit
+    text/band offsets are applied literally (positive = down, negative = up),
+    even when that moves an element outside the frame.
     """
     if not cfg.enabled or not cfg.text:
         return image
@@ -405,16 +426,41 @@ def apply_text_overlay(
     block_h = line_height * len(lines)
 
     pad = max(6, int(font_size * 0.25))
-    x, y = _block_metrics(cfg.vpos, cfg.hpos, img_w, img_h, int(block_w), block_h, pad)
+    x, base_y = _block_metrics(cfg.vpos, cfg.hpos, img_w, img_h, int(block_w), block_h, pad)
 
-    # Relative downward shift (percentage of image height) applied to both the
-    # text block and the background effect so the band follows the text.
+    # Resolve independent offsets (percentage of image height). A None on
+    # either dedicated offset falls back to the legacy single offset_pct.
+    def _int_offset(value: Any, fallback: int) -> int:
+        if value is None:
+            return fallback
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return fallback
+
     try:
-        offset_pct = int(cfg.offset_pct)
+        legacy_offset = int(cfg.offset_pct)
     except (TypeError, ValueError):
-        offset_pct = 0
-    if offset_pct:
-        y = y + int(img_h * offset_pct / 100.0)
+        legacy_offset = 0
+    text_explicit = getattr(cfg, "offset_text_pct", None) is not None
+    band_explicit = getattr(cfg, "offset_band_pct", None) is not None
+    text_offset_pct = _int_offset(getattr(cfg, "offset_text_pct", None), legacy_offset)
+    band_offset_pct = _int_offset(getattr(cfg, "offset_band_pct", None), legacy_offset)
+    text_dy = int(img_h * text_offset_pct / 100.0) if text_offset_pct else 0
+    band_dy = int(img_h * band_offset_pct / 100.0) if band_offset_pct else 0
+    margin = max(8, int(min(img_w, img_h) * 0.03))
+    block_top = base_y + pad
+    # Clamp only the legacy single offset (used by old configs/callers) so it
+    # cannot reproduce the old off-screen title bug. Explicit per-element
+    # offsets are applied literally so positive and negative both work.
+    if clamp and text_dy and not text_explicit:
+        max_dy = (img_h - margin - block_h) - block_top
+        min_dy = margin - block_top
+        if max_dy >= min_dy:
+            text_dy = max(min_dy, min(text_dy, max_dy))
+        else:
+            text_dy = 0
+    y = base_y + text_dy
 
     fg = resolve_color(cfg.fg)
     bg = resolve_color(cfg.bg)
@@ -432,12 +478,19 @@ def apply_text_overlay(
         elif cfg.vpos == "top":
             band_rect = (0, 0, img_w, band_h)
         else:
-            block_cy = y + pad + block_h / 2
+            # Middle band stays anchored to the text block's *default* centre
+            # so the band offset is independent from the text offset.
+            block_cy = base_y + pad + block_h / 2
             band_rect = (0, int(block_cy - band_h / 2), img_w, int(block_cy + band_h / 2))
-        # Apply the same downward offset to the band so it tracks the text.
-        if offset_pct:
-            dy = int(img_h * offset_pct / 100.0)
-            band_rect = (band_rect[0], band_rect[1] + dy, band_rect[2], band_rect[3] + dy)
+        if clamp and band_dy and not band_explicit:
+            if band_h <= img_h:
+                min_band_dy = -band_rect[1]
+                max_band_dy = img_h - band_rect[3]
+                band_dy = max(min_band_dy, min(band_dy, max_band_dy))
+            else:
+                band_dy = 0
+        if band_dy:
+            band_rect = (band_rect[0], band_rect[1] + band_dy, band_rect[2], band_rect[3] + band_dy)
         _draw_band(draw, band_rect, bg, peak=235)
     for i, line in enumerate(lines):
         ly = y + pad + i * line_height
@@ -474,11 +527,14 @@ def apply_text_overlay(
             style=style,
             size_pct=100,
             offset_pct=0,
+            offset_text_pct=0,
+            offset_band_pct=0,
         )
         combined = apply_text_overlay(
             combined,
             sub_cfg,
             font_family=family,
             font_style=style,
+            clamp=clamp,
         )
     return combined

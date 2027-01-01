@@ -84,6 +84,43 @@ class TestHelpers:
             "--overlay-size-pct", "120",
         ]
 
+    def test_overlay_opts_text_and_band_offsets_allow_negative(self):
+        cmd = yt_thumb._overlay_opts(
+            ["image"], offset_text=-12, offset_band=0
+        )
+        assert cmd == [
+            "image", "--overlay-offset-text", "-12", "--overlay-offset-band", "0",
+        ]
+
+    def test_overlay_defaults_legacy_single_offset_splits(self, monkeypatch):
+        monkeypatch.setattr(yt_thumb, "_publish_cfg", lambda: {
+            "thumbnail_overlay_offset": 5,
+        })
+        monkeypatch.setattr(yt_thumb, "_image_overlay_defaults", lambda: {})
+        d = yt_thumb._overlay_defaults()
+        assert d["offset_text"] == 5
+        assert d["offset_band"] == 5
+
+    def test_overlay_defaults_dedicated_zero_beats_legacy(self, monkeypatch):
+        monkeypatch.setattr(yt_thumb, "_publish_cfg", lambda: {
+            "thumbnail_overlay_offset": 5,
+            "thumbnail_overlay_offset_text": -10,
+            "thumbnail_overlay_offset_band": 0,
+        })
+        monkeypatch.setattr(yt_thumb, "_image_overlay_defaults", lambda: {})
+        d = yt_thumb._overlay_defaults()
+        assert d["offset_text"] == -10
+        assert d["offset_band"] == 0
+
+    def test_overlay_defaults_fall_back_to_image_config_offsets(self, monkeypatch):
+        monkeypatch.setattr(yt_thumb, "_publish_cfg", lambda: {})
+        monkeypatch.setattr(yt_thumb, "_image_overlay_defaults", lambda: {
+            "offset_text_pct": -4, "offset_band_pct": 8,
+        })
+        d = yt_thumb._overlay_defaults()
+        assert d["offset_text"] == -4
+        assert d["offset_band"] == 8
+
     def test_extract_video_id(self):
         assert (
             yt_thumb._extract_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ")

@@ -188,6 +188,12 @@ async def get_config(profile: str | None = Query(default=None)):
         "thumbnail_overlay_band_size": pub.get("thumbnail_overlay_band_size", 0),
         "thumbnail_overlay_size_pct": pub.get("thumbnail_overlay_size_pct", 0),
         "thumbnail_overlay_offset": pub.get("thumbnail_overlay_offset", 0),
+        "thumbnail_overlay_offset_text": pub.get(
+            "thumbnail_overlay_offset_text", pub.get("thumbnail_overlay_offset", 0)
+        ),
+        "thumbnail_overlay_offset_band": pub.get(
+            "thumbnail_overlay_offset_band", pub.get("thumbnail_overlay_offset", 0)
+        ),
         "transcript_mode": pub.get("transcript_mode", "normal"),
         "transcript_model": pub.get("transcript_model", "medium"),
         "transcript_language": pub.get("transcript_language", "fr"),
@@ -223,7 +229,9 @@ class ConfigSaveRequest(BaseModel):
     thumbnail_overlay_effect: str = ""
     thumbnail_overlay_band_size: int = 0
     thumbnail_overlay_size_pct: float = 0
-    thumbnail_overlay_offset: int = 0
+    thumbnail_overlay_offset: int = 0  # legacy single offset
+    thumbnail_overlay_offset_text: int | None = None
+    thumbnail_overlay_offset_band: int | None = None
     transcript_mode: str = "normal"
     transcript_model: str = "medium"
     transcript_language: str = "fr"
@@ -278,6 +286,16 @@ async def save_config(req: ConfigSaveRequest, profile: str | None = Query(defaul
         pub["thumbnail_overlay_band_size"] = req.thumbnail_overlay_band_size
         pub["thumbnail_overlay_size_pct"] = req.thumbnail_overlay_size_pct
         pub["thumbnail_overlay_offset"] = req.thumbnail_overlay_offset
+        pub["thumbnail_overlay_offset_text"] = (
+            req.thumbnail_overlay_offset_text
+            if req.thumbnail_overlay_offset_text is not None
+            else req.thumbnail_overlay_offset
+        )
+        pub["thumbnail_overlay_offset_band"] = (
+            req.thumbnail_overlay_offset_band
+            if req.thumbnail_overlay_offset_band is not None
+            else req.thumbnail_overlay_offset
+        )
         pub["transcript_mode"] = req.transcript_mode
         pub["transcript_model"] = req.transcript_model
         pub["transcript_language"] = req.transcript_language

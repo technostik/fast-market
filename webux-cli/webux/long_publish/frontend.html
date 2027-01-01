@@ -172,7 +172,8 @@
     </div>
     <div class="cols2">
       <div class="row"><label>Default overlay font size (× %)</label><input id="cfgThumbSizePct" type="number" min="10" max="400" step="5" placeholder="100 = default"></div>
-      <div class="row"><label>Default overlay drop offset (% down)</label><input id="cfgThumbOffset" type="number" min="-50" max="80" step="1" placeholder="0 = default"></div>
+      <div class="row"><label>Overlay text offset (% height; negative = up, positive = down)</label><input id="cfgThumbOffsetText" type="number" min="-100" max="100" step="1" placeholder="0 = default"></div>
+      <div class="row"><label>Overlay band offset (% height; negative = up, positive = down)</label><input id="cfgThumbOffsetBand" type="number" min="-100" max="100" step="1" placeholder="0 = default"></div>
     </div>
     <div class="hint" style="margin-bottom:8px">These overlay settings apply automatically to every thumbnail (Publish and YT Thumbnail), even when this panel is closed.</div>
     <div class="row"><label>Modal usage URL</label><input id="cfgModalUrl" type="text"></div>
@@ -343,7 +344,8 @@ async function loadConfig(){
   el('cfgThumbEffect').value = c.thumbnail_overlay_effect||'';
   el('cfgThumbBand').value = c.thumbnail_overlay_band_size||'';
   el('cfgThumbSizePct').value = c.thumbnail_overlay_size_pct||0;
-  el('cfgThumbOffset').value = c.thumbnail_overlay_offset||0;
+  el('cfgThumbOffsetText').value = c.thumbnail_overlay_offset_text ?? c.thumbnail_overlay_offset ?? 0;
+  el('cfgThumbOffsetBand').value = c.thumbnail_overlay_offset_band ?? c.thumbnail_overlay_offset ?? 0;
   el('cfgModalUrl').value = c.modal_usage_url||'';
   el('cfgPinnedEnabled').checked = !!c.long_pinned_comment_enabled;
   el('cfgPinnedText').value = c.long_pinned_comment_text||'';
@@ -495,7 +497,8 @@ async function saveConfig(){
     thumbnail_overlay_effect: el('cfgThumbEffect').value,
     thumbnail_overlay_band_size: Number(el('cfgThumbBand').value) || 0,
     thumbnail_overlay_size_pct: Number(el('cfgThumbSizePct').value) || 0,
-    thumbnail_overlay_offset: Number(el('cfgThumbOffset').value) || 0,
+    thumbnail_overlay_offset_text: Number(el('cfgThumbOffsetText').value) || 0,
+    thumbnail_overlay_offset_band: Number(el('cfgThumbOffsetBand').value) || 0,
     long_pinned_comment_enabled: el('cfgPinnedEnabled').checked,
     long_pinned_comment_text: el('cfgPinnedText').value,
     long_telegram_alert_enabled: el('cfgTelegramAlertEnabled').checked,

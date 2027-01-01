@@ -25,7 +25,9 @@ class TextOverlayConfig:
     style: str = "normal"  # normal / bold / italic / bold-italic
     band_size: int = 8  # band height as % of image height (band effect only)
     size_pct: float = 100  # font size multiplier vs the resolved default (100 = unchanged)
-    offset_pct: int = 0  # shift text + band downward by this %% of image height
+    offset_pct: int = 0  # legacy single offset (used when the two below are None)
+    offset_text_pct: int | None = None  # text shift, % of height (+ down, - up)
+    offset_band_pct: int | None = None  # band shift, % of height (+ down, - up)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -41,6 +43,8 @@ class TextOverlayConfig:
             "band_size": self.band_size,
             "size_pct": self.size_pct,
             "offset_pct": self.offset_pct,
+            "offset_text_pct": self.offset_text_pct,
+            "offset_band_pct": self.offset_band_pct,
         }
 
 
@@ -58,7 +62,9 @@ class OverlayConfig:
     style: str = "normal"
     band_size: int = 8
     size_pct: float = 100
-    offset_pct: int = 0
+    offset_pct: int = 0  # legacy single offset (migrated into the two below)
+    offset_text_pct: int = 0
+    offset_band_pct: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,12 +79,15 @@ class OverlayConfig:
             "band_size": self.band_size,
             "size_pct": self.size_pct,
             "offset_pct": self.offset_pct,
+            "offset_text_pct": self.offset_text_pct,
+            "offset_band_pct": self.offset_band_pct,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> OverlayConfig:
         if not isinstance(data, dict):
             return cls()
+        legacy = int(data.get("offset_pct", 0) or 0)
         return cls(
             font=data.get("font", "Tomorrow"),
             vpos=data.get("vpos", "bottom"),
@@ -90,7 +99,16 @@ class OverlayConfig:
             style=data.get("style", "normal"),
             band_size=data.get("band_size", 8),
             size_pct=data.get("size_pct", 100),
-            offset_pct=data.get("offset_pct", 0),
+            offset_pct=legacy,
+            # Old config files have a single offset_pct: migrate it to both.
+            offset_text_pct=(
+                int(data["offset_text_pct"])
+                if data.get("offset_text_pct") is not None else legacy
+            ),
+            offset_band_pct=(
+                int(data["offset_band_pct"])
+                if data.get("offset_band_pct") is not None else legacy
+            ),
         )
 
 

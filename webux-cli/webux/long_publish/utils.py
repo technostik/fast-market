@@ -102,8 +102,10 @@ def append_overlay_flags(
     bg: str = "",
     effect: str = "",
     size_pct: float = 0,
-    offset: int = 0,
+    offset_text: int | None = 0,
+    offset_band: int | None = 0,
     band_size: int = 0,
+    offset: int | None = None,
 ) -> list[str]:
     """Append image-CLI overlay flags. Empty values stay omitted so the
     image config default applies for that one field."""
@@ -115,26 +117,42 @@ def append_overlay_flags(
         cmd += ["--overlay-effect", str(effect)]
     if size_pct:
         cmd += ["--overlay-size-pct", str(size_pct)]
-    if offset:
+    if offset is not None:
         cmd += ["--overlay-offset", str(offset)]
+    if offset_text is not None:
+        cmd += ["--overlay-offset-text", str(offset_text)]
+    if offset_band is not None:
+        cmd += ["--overlay-offset-band", str(offset_band)]
     if band_size:
         cmd += ["--overlay-band-size", str(int(band_size))]
     return cmd
 
 
-def publish_overlay(pub: dict) -> tuple[str, str, str, float, int, int]:
+def publish_overlay(pub: dict) -> tuple[str, str, str, float, int, int, int]:
     """Overlay settings from the long-publish config panel.
 
-    ``(fg, bg, effect, size_pct, offset, band_size)``. Blank fields are
-    empty so the caller can let the image CLI default fill them.
+    ``(fg, bg, effect, size_pct, offset_text, offset_band, band_size)``.
+    Blank fields are empty so the caller can let the image CLI default fill
+    them. A legacy single ``thumbnail_overlay_offset`` applies to both
+    offsets only when the dedicated keys are absent (explicit 0 is kept).
     """
     pub = pub or {}
+    legacy = int(pub.get("thumbnail_overlay_offset") or 0)
+    if "thumbnail_overlay_offset_text" in pub:
+        offset_text = int(pub.get("thumbnail_overlay_offset_text") or 0)
+    else:
+        offset_text = legacy
+    if "thumbnail_overlay_offset_band" in pub:
+        offset_band = int(pub.get("thumbnail_overlay_offset_band") or 0)
+    else:
+        offset_band = legacy
     return (
         str(pub.get("thumbnail_overlay_fg") or "").strip(),
         str(pub.get("thumbnail_overlay_bg") or "").strip(),
         str(pub.get("thumbnail_overlay_effect") or "").strip(),
         float(pub.get("thumbnail_overlay_size_pct") or 0),
-        int(pub.get("thumbnail_overlay_offset") or 0),
+        offset_text,
+        offset_band,
         int(pub.get("thumbnail_overlay_band_size") or 0),
     )
 

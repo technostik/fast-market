@@ -69,6 +69,18 @@ class TestOverlayConfig:
         cfg = OverlayConfig.from_dict({"style": "italic"})
         assert cfg.to_dict()["style"] == "italic"
 
+    def test_legacy_offset_splits_to_both(self):
+        cfg = OverlayConfig.from_dict({"offset_pct": 5})
+        assert cfg.offset_text_pct == 5
+        assert cfg.offset_band_pct == 5
+
+    def test_dedicated_offsets_win_over_legacy(self):
+        cfg = OverlayConfig.from_dict({
+            "offset_pct": 5, "offset_text_pct": -12, "offset_band_pct": 0,
+        })
+        assert cfg.offset_text_pct == -12
+        assert cfg.offset_band_pct == 0
+
 
 class TestApplyTextOverlay:
     def _img(self):
@@ -156,12 +168,90 @@ class TestApplyTextOverlay:
                     break
         return top, bottom
 
+    def _text_rows(self, img):
+        """Rows containing white foreground pixels (text only)."""
+        px = img.convert("RGB").load()
+        w, h = img.size
+        rows = [y for y in range(h)
+                if any(px[x, y][0] > 200 and px[x, y][1] > 200 and px[x, y][2] > 200
+                       for x in range(0, w, 5))]
+        return min(rows), max(rows)
+
+    def _band_rows(self, img):
+        """Rows where the red band paints the left edge (x=5, no text there)."""
+        px = img.convert("RGB").load()
+        h = img.size[1]
+        rows = [y for y in range(h)
+                if px[5, y][0] > 60 and px[5, y][1] < 100]
+        return min(rows), max(rows)
+
     def test_offset_shifts_text_down(self):
         common = dict(enabled=True, text="Title", vpos="bottom", hpos="center",
                       effect="none", bg="none", fg="white")
         base = apply_text_overlay(self._img(), TextOverlayConfig(**common), font_family="DejaVuSans")
         shifted = apply_text_overlay(self._img(), TextOverlayConfig(**common, offset_pct=15), font_family="DejaVuSans")
         assert self._ink_rows(shifted)[0] > self._ink_rows(base)[0]
+
+    def test_text_offset_moves_only_text_and_supports_negative(self):
+        common = dict(enabled=True, text="Title", vpos="bottom", hpos="center",
+                      effect="band", bg="red", fg="white", band_size=25)
+        img = Image.new("RGB", (1000, 1000), (30, 30, 30))
+        base = apply_text_overlay(img, TextOverlayConfig(**common), font_family="DejaVuSans")
+        moved = apply_text_overlay(
+            img, TextOverlayConfig(**common, offset_text_pct=-20), font_family="DejaVuSans"
+        )
+        assert self._band_rows(moved) == self._band_rows(base)
+        assert self._text_rows(moved)[0] < self._text_rows(base)[0] - 100
+
+    def test_band_offset_moves_only_band_and_supports_negative(self):
+        common = dict(enabled=True, text="Title", vpos="bottom", hpos="center",
+                      effect="band", bg="red", fg="white", band_size=25)
+        img = Image.new("RGB", (1000, 1000), (30, 30, 30))
+        base = apply_text_overlay(img, TextOverlayConfig(**common), font_family="DejaVuSans")
+        moved = apply_text_overlay(
+            img, TextOverlayConfig(**common, offset_band_pct=-20), font_family="DejaVuSans"
+        )
+        assert self._text_rows(moved) == self._text_rows(base)
+        assert self._band_rows(moved)[0] < self._band_rows(base)[0] - 100
+
+    def test_explicit_positive_offsets_work_at_bottom_with_clamp(self):
+        common = dict(enabled=True, text="Title", vpos="bottom", hpos="center",
+                      effect="band", bg="red", fg="white", band_size=25)
+        img = Image.new("RGB", (1000, 1000), (30, 30, 30))
+        base = apply_text_overlay(img, TextOverlayConfig(**common), font_family="DejaVuSans", clamp=True)
+        moved = apply_text_overlay(
+            img,
+            TextOverlayConfig(
+                **common, offset_text_pct=1, offset_band_pct=5
+            ),
+            font_family="DejaVuSans",
+            clamp=True,
+        )
+        assert self._text_rows(moved)[0] > self._text_rows(base)[0] + 5
+        assert self._band_rows(moved)[0] > self._band_rows(base)[0] + 30
+
+    def test_legacy_offset_is_still_clamped_at_bottom(self):
+        common = dict(enabled=True, text="Title", vpos="bottom", hpos="center",
+                      effect="band", bg="red", fg="white", band_size=25)
+        img = Image.new("RGB", (1000, 1000), (30, 30, 30))
+        base = apply_text_overlay(img, TextOverlayConfig(**common), font_family="DejaVuSans", clamp=True)
+        moved = apply_text_overlay(
+            img, TextOverlayConfig(**common, offset_pct=15),
+            font_family="DejaVuSans", clamp=True,
+        )
+        assert self._text_rows(moved) == self._text_rows(base)
+        assert self._band_rows(moved) == self._band_rows(base)
+
+    def test_middle_band_stays_put_when_text_moves(self):
+        common = dict(enabled=True, text="Title", vpos="middle", hpos="center",
+                      effect="band", bg="red", fg="white", band_size=20)
+        img = Image.new("RGB", (1000, 1000), (30, 30, 30))
+        base = apply_text_overlay(img, TextOverlayConfig(**common), font_family="DejaVuSans")
+        moved = apply_text_overlay(
+            img, TextOverlayConfig(**common, offset_text_pct=15), font_family="DejaVuSans"
+        )
+        assert self._band_rows(moved) == self._band_rows(base)
+        assert self._text_rows(moved)[0] > self._text_rows(base)[0]
 
     def test_size_pct_scales_text(self):
         common = dict(enabled=True, text="Title", vpos="bottom", hpos="center",

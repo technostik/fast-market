@@ -53,6 +53,47 @@ def test_config_roundtrip_overlay_defaults(store):
     assert cfg["thumbnail_overlay_offset"] == 10
 
 
+def test_config_roundtrip_dual_offsets(store):
+    from fastapi import FastAPI
+    app = FastAPI(); app.include_router(reg.router)
+    with TestClient(app) as client:
+        r = client.post("/config", json=_cfg_payload(
+            thumbnail_overlay_offset_text=-15, thumbnail_overlay_offset_band=20))
+        assert r.status_code == 200
+        assert store["thumbnail_overlay_offset_text"] == -15
+        assert store["thumbnail_overlay_offset_band"] == 20
+        cfg = client.get("/config").json()
+    assert cfg["thumbnail_overlay_offset_text"] == -15
+    assert cfg["thumbnail_overlay_offset_band"] == 20
+
+
+def test_publish_overlay_legacy_single_offset_splits():
+    pub = {"thumbnail_overlay_offset": 6}
+    fg, bg, effect, size_pct, offset_text, offset_band, band_size = pub_utils.publish_overlay(pub)
+    assert offset_text == 6 and offset_band == 6
+
+
+def test_publish_overlay_dedicated_zero_beats_legacy():
+    pub = {
+        "thumbnail_overlay_offset": 6,
+        "thumbnail_overlay_offset_text": -9,
+        "thumbnail_overlay_offset_band": 0,
+    }
+    *_, offset_text, offset_band, band_size = pub_utils.publish_overlay(pub)
+    assert offset_text == -9 and offset_band == 0
+
+
+def test_append_overlay_flags_dual_offsets():
+    cmd = pub_utils.append_overlay_flags(
+        ["image"], effect="band", offset_text=-4, offset_band=7, band_size=33
+    )
+    assert cmd == [
+        "image", "--overlay-effect", "band",
+        "--overlay-offset-text", "-4", "--overlay-offset-band", "7",
+        "--overlay-band-size", "33",
+    ]
+
+
 def test_config_roundtrip_default_category(store):
     from fastapi import FastAPI
     app = FastAPI()

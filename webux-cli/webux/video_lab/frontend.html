@@ -387,7 +387,8 @@
             </label>
             <label>Band size (%)<input type="number" id="adOverlayBandSize" min="0" max="100" step="1"></label>
             <label>Size multiplier (%)<input type="number" id="adOverlaySizePct" min="1" max="1000" step="5"></label>
-            <label>Vertical offset (%)<input type="number" id="adOverlayOffset" min="-100" max="100" step="1"></label>
+            <label>Text offset (% height)<input type="number" id="adOverlayOffsetText" min="-100" max="100" step="1" title="Relative to default position; negative = up, positive = down"></label>
+            <label>Band offset (% height)<input type="number" id="adOverlayOffsetBand" min="-100" max="100" step="1" title="Relative to default position; negative = up, positive = down"></label>
           </div>
         </div>
 
@@ -1254,7 +1255,8 @@ const AD_OVERLAY_FIELDS = {
   position: 'adOverlayPosition', font: 'adOverlayFont', size: 'adOverlaySize',
   fg: 'adOverlayFg', bg: 'adOverlayBg', effect: 'adOverlayEffect',
   style: 'adOverlayStyle', band_size: 'adOverlayBandSize',
-  size_pct: 'adOverlaySizePct', offset: 'adOverlayOffset',
+  size_pct: 'adOverlaySizePct',
+  offset_text: 'adOverlayOffsetText', offset_band: 'adOverlayOffsetBand',
 };
 let adQueue = [];
 let adImagesCache = [];
@@ -1350,7 +1352,7 @@ function collectAdDraft(){
   for (const [key, id] of Object.entries(AD_OVERLAY_FIELDS)){
     const el = document.getElementById(id);
     if (!el) { overlay[key] = null; continue; }
-    if (key === 'band_size' || key === 'size_pct' || key === 'offset'){
+    if (key === 'band_size' || key === 'size_pct' || key === 'offset_text' || key === 'offset_band'){
       overlay[key] = _parseOptionalNumber(el.value);
     } else {
       overlay[key] = String(el.value ?? '').trim();
@@ -1449,6 +1451,10 @@ function loadAdState(force){
     document.getElementById('adOverlaySubtitle').value = d.overlay_subtitle || '';
 
     const mergedOverlay = Object.assign({}, adDefaults, d.overlay || {});
+    if (d.overlay && d.overlay.offset != null && d.overlay.offset !== ''){
+      if (d.overlay.offset_text == null || d.overlay.offset_text === '') mergedOverlay.offset_text = d.overlay.offset;
+      if (d.overlay.offset_band == null || d.overlay.offset_band === '') mergedOverlay.offset_band = d.overlay.offset;
+    }
     for (const [key, id] of Object.entries(AD_OVERLAY_FIELDS)){
       const el = document.getElementById(id);
       if (!el) continue;
@@ -1600,7 +1606,8 @@ async function startAd(){
     overlay_style: draft.overlay.style || '',
     overlay_band_size: draft.overlay.band_size,
     overlay_size_pct: draft.overlay.size_pct,
-    overlay_offset: draft.overlay.offset,
+    overlay_offset_text: draft.overlay.offset_text,
+    overlay_offset_band: draft.overlay.offset_band,
     output: draft.output,
     profile: pageProfile(),
   };

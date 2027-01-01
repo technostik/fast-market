@@ -92,6 +92,8 @@ def get_default_config() -> dict:
             "effect": "band",
             "style": "normal",
             "band_size": 8,
+            "offset_text_pct": 0,
+            "offset_band_pct": 0,
         },
         "available_sizes": [
             {"name": "square", "width": 1024, "height": 1024},

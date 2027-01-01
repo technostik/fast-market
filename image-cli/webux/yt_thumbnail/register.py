@@ -131,6 +131,33 @@ def _overlay_defaults() -> dict:
             value = img.get(img_key, default)
         return value if value not in (None, "") else default
 
+    def _as_int(value) -> int | None:
+        if value in (None, ""):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def offset_default(pub_key: str, legacy_pub_key: str, img_key: str, legacy_img_key: str) -> int:
+        # Dedicated keys win, including an explicit 0. Legacy single offsets
+        # (non-zero only, matching the old "0 = unset" rule) split to both.
+        if pub_key in pub:
+            value = _as_int(pub.get(pub_key))
+            if value is not None:
+                return value
+        legacy = _as_int(pub.get(legacy_pub_key))
+        if legacy:
+            return legacy
+        if img_key in img:
+            value = _as_int(img.get(img_key))
+            if value is not None:
+                return value
+        legacy = _as_int(img.get(legacy_img_key))
+        if legacy:
+            return legacy
+        return 0
+
     return {
         "fg": str(pick("thumbnail_overlay_fg", "fg") or ""),
         "bg": str(pick("thumbnail_overlay_bg", "bg") or ""),
@@ -138,7 +165,14 @@ def _overlay_defaults() -> dict:
         "style": str(img.get("style") or ""),
         "band_size": int(pick("thumbnail_overlay_band_size", "band_size", 0) or 0),
         "size_pct": float(pick("thumbnail_overlay_size_pct", "size_pct", 0) or 0),
-        "offset": int(pick("thumbnail_overlay_offset", "offset_pct", 0) or 0),
+        "offset_text": offset_default(
+            "thumbnail_overlay_offset_text", "thumbnail_overlay_offset",
+            "offset_text_pct", "offset_pct",
+        ),
+        "offset_band": offset_default(
+            "thumbnail_overlay_offset_band", "thumbnail_overlay_offset",
+            "offset_band_pct", "offset_pct",
+        ),
         "position": (
             f"{img.get('vpos', 'bottom')}-{img.get('hpos', 'center')}"
             if img.get("vpos") or img.get("hpos")
@@ -150,6 +184,14 @@ def _overlay_defaults() -> dict:
 def _fill_overlay(ov: OverlayOptions) -> OverlayOptions:
     """Blank request fields take the config-panel / image overlay defaults."""
     defaults = _overlay_defaults()
+    offset_text = (
+        ov.offset_text if ov.offset_text is not None
+        else (ov.offset if ov.offset is not None else defaults["offset_text"])
+    )
+    offset_band = (
+        ov.offset_band if ov.offset_band is not None
+        else (ov.offset if ov.offset is not None else defaults["offset_band"])
+    )
     return OverlayOptions(
         fg=(ov.fg or "").strip() or defaults["fg"],
         bg=(ov.bg or "").strip() or defaults["bg"],
@@ -157,7 +199,8 @@ def _fill_overlay(ov: OverlayOptions) -> OverlayOptions:
         style=(ov.style or "").strip() or defaults["style"],
         band_size=ov.band_size or defaults["band_size"],
         size_pct=ov.size_pct or defaults["size_pct"],
-        offset=ov.offset or defaults["offset"],
+        offset_text=offset_text,
+        offset_band=offset_band,
         position=(ov.position or "").strip() or defaults["position"],
     )
 
@@ -312,10 +355,12 @@ def _overlay_opts(
     style: str = "",
     band_size: int = 0,
     size_pct: float = 0,
-    offset: int = 0,
+    offset_text: int | None = None,
+    offset_band: int | None = None,
     position: str = "",
+    offset: int | None = None,
 ) -> list[str]:
-    """Append overlay flags for non-empty values (empty = image CLI default)."""
+    """Append explicit overlay flags (None = image CLI default)."""
     if fg:
         cmd += ["--overlay-fg", fg]
     if bg:
@@ -328,8 +373,12 @@ def _overlay_opts(
         cmd += ["--overlay-band-size", str(band_size)]
     if size_pct:
         cmd += ["--overlay-size-pct", str(size_pct)]
-    if offset:
+    if offset is not None:
         cmd += ["--overlay-offset", str(offset)]
+    if offset_text is not None:
+        cmd += ["--overlay-offset-text", str(offset_text)]
+    if offset_band is not None:
+        cmd += ["--overlay-offset-band", str(offset_band)]
     if position:
         cmd += ["--position", position]
     return cmd
@@ -371,7 +420,9 @@ class OverlayOptions(BaseModel):
     style: str = ""
     band_size: int = 0
     size_pct: float = 0
-    offset: int = 0
+    offset: int | None = None  # legacy: applies to both offsets when set
+    offset_text: int | None = None
+    offset_band: int | None = None
     position: str = ""
 
 
@@ -916,7 +967,7 @@ async def _compose_worker(
                 cmd += ["--subtitle", subtitle]
         cmd = _overlay_opts(
             cmd, ov.fg.strip(), ov.bg.strip(), ov.effect.strip(), ov.style.strip(),
-            ov.band_size, ov.size_pct, ov.offset, ov.position.strip(),
+            ov.band_size, ov.size_pct, ov.offset_text, ov.offset_band, ov.position.strip(),
         )
         _job_log(
             job_id,
@@ -1011,7 +1062,7 @@ async def _edit_worker(
                 cmd += ["--subtitle", overlay_subtitle]
         cmd = _overlay_opts(
             cmd, ov.fg.strip(), ov.bg.strip(), ov.effect.strip(), ov.style.strip(),
-            ov.band_size, ov.size_pct, ov.offset, ov.position.strip(),
+            ov.band_size, ov.size_pct, ov.offset_text, ov.offset_band, ov.position.strip(),
         )
         _job_log(
             job_id,
@@ -1088,7 +1139,7 @@ async def _overlay_worker(
             cmd += ["--subtitle", subtitle]
         cmd = _overlay_opts(
             cmd, ov.fg.strip(), ov.bg.strip(), ov.effect.strip(), ov.style.strip(),
-            ov.band_size, ov.size_pct, ov.offset, ov.position.strip(),
+            ov.band_size, ov.size_pct, ov.offset_text, ov.offset_band, ov.position.strip(),
         )
         _job_log(job_id, f"overlay: {title!r}")
         stdout = await _run_and_log(job_id, cmd)

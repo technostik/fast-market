@@ -1062,7 +1062,7 @@ def _patch_ad(monkeypatch, tmp_path, root):
     monkeypatch.setattr(plugin, "_ad_overlay_defaults", lambda profile=None: {
         "position": "bottom-center", "font": "DejaVuSans", "size": "fit",
         "fg": "white", "bg": "black", "effect": "band", "style": "bold",
-        "band_size": 8, "size_pct": 100, "offset": 0,
+        "band_size": 8, "size_pct": 100, "offset_text": 0, "offset_band": 0,
     })
     monkeypatch.setattr(plugin, "_sound_engines", engines)
     monkeypatch.setattr(plugin, "_sound_default_engine", lambda profile=None: "neutts")
@@ -1096,7 +1096,7 @@ def test_ad_draft_persists_on_disk_and_is_restored(tmp_path, monkeypatch):
         "overlay": {
             "position": "top-center", "font": "DejaVuSans", "size": "fit",
             "fg": "yellow", "bg": "black", "effect": "box", "style": "bold",
-            "band_size": 10, "size_pct": 110, "offset": 2,
+            "band_size": 10, "size_pct": 110, "offset_text": -8, "offset_band": 4,
         },
         "output": "promo_juin",
     }
@@ -1112,9 +1112,43 @@ def test_ad_draft_persists_on_disk_and_is_restored(tmp_path, monkeypatch):
     assert saved["aspect"] == "9:16" and saved["fit"] == "pad"
     assert saved["overlay_title"] == "Promo"
     assert saved["overlay"]["effect"] == "box"
+    assert saved["overlay"]["offset_text"] == -8
+    assert saved["overlay"]["offset_band"] == 4
     assert state["tts"]["engines"] == ["neutts", "kokoro"]
     assert state["tts"]["default_engine"] == "neutts"
     assert state["overlay_defaults"]["font"] == "DejaVuSans"
+
+
+def test_legacy_ad_draft_single_offset_splits_to_both(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, ads = _patch_ad(monkeypatch, tmp_path, root)
+    ads.mkdir(exist_ok=True)
+    (ads / "draft.json").write_text(json.dumps({
+        "text": "old", "overlay": {"effect": "band", "offset": -7},
+    }), encoding="utf-8")
+    state = _client().get("/api/video_lab/ad/state", params={"profile": "test"}).json()
+    assert state["draft"]["overlay"]["offset_text"] == -7
+    assert state["draft"]["overlay"]["offset_band"] == -7
+
+
+def test_advertisement_legacy_request_offset_applies_to_both(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, _ads = _patch_ad(monkeypatch, tmp_path, root)
+    image = images / "a.png"
+    image.write_text("x")
+    calls: list[list[str]] = []
+    _install_ad_runner(monkeypatch, calls)
+    payload = {
+        "text": "hello", "images": [str(image)], "durations": [1.0],
+        "overlay_title": "Promo", "overlay_offset": -3,
+        "output": "legacy", "profile": "test",
+    }
+    response = _run_endpoint(lambda: plugin.advertisement(plugin.AdRequest(**payload)))
+    slide_cmd = calls[1]
+    assert slide_cmd[slide_cmd.index("--overlay-offset-text") + 1] == "-3"
+    assert slide_cmd[slide_cmd.index("--overlay-offset-band") + 1] == "-3"
 
 
 def test_ad_state_restores_last_result_after_restart(tmp_path, monkeypatch):
@@ -1184,7 +1218,8 @@ def test_advertisement_validation(tmp_path, monkeypatch):
         "overlay_position": "bottom-center", "overlay_font": "DejaVuSans",
         "overlay_size": "fit", "overlay_fg": "white", "overlay_bg": "black",
         "overlay_effect": "band", "overlay_style": "bold",
-        "overlay_band_size": 8, "overlay_size_pct": 100, "overlay_offset": 0,
+        "overlay_band_size": 8, "overlay_size_pct": 100,
+        "overlay_offset_text": 0, "overlay_offset_band": 0,
     }
 
     def post(**overrides):
@@ -1240,7 +1275,8 @@ def test_advertisement_builds_tts_and_slideshow_then_reuses_voice(tmp_path, monk
         "overlay_position": "top-center", "overlay_font": "DejaVuSans",
         "overlay_size": "fit", "overlay_fg": "yellow", "overlay_bg": "black",
         "overlay_effect": "box", "overlay_style": "bold",
-        "overlay_band_size": 10, "overlay_size_pct": 110, "overlay_offset": 2,
+        "overlay_band_size": 10, "overlay_size_pct": 110,
+        "overlay_offset_text": -8, "overlay_offset_band": 4,
         "output": "promo", "profile": "test",
     }
     response = _run_endpoint(lambda: plugin.advertisement(plugin.AdRequest(**payload)))
@@ -1263,7 +1299,8 @@ def test_advertisement_builds_tts_and_slideshow_then_reuses_voice(tmp_path, monk
         ("--overlay-title", "Promo"), ("--overlay-subtitle", "Ce soir"),
         ("--overlay-position", "top-center"), ("--overlay-effect", "box"),
         ("--overlay-style", "bold"), ("--overlay-band-size", "10"),
-        ("--overlay-size-pct", "110"), ("--overlay-offset", "2"),
+        ("--overlay-size-pct", "110"), ("--overlay-offset-text", "-8"),
+        ("--overlay-offset-band", "4"),
     ]:
         assert flag in slide_cmd
         assert slide_cmd[slide_cmd.index(flag) + 1] == value

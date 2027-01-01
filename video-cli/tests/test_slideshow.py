@@ -198,6 +198,7 @@ def test_cli_slideshow_json_output(tmp_path):
         "--overlay-position", "bottom-center", "--overlay-font", "DejaVuSans",
         "--overlay-fg", "white", "--overlay-bg", "black",
         "--overlay-effect", "band", "--overlay-style", "bold",
+        "--overlay-offset-text", "-6", "--overlay-offset-band", "3",
         "--format", "json",
     ])
     assert res.exit_code == 0, res.output
@@ -205,6 +206,22 @@ def test_cli_slideshow_json_output(tmp_path):
     assert payload["path"] == str(out.resolve())
     assert payload["aspect"] == "9:16"
     assert payload["width"] == 1080 and payload["height"] == 1920
+    assert out.is_file()
+
+
+def test_cli_slideshow_accepts_positive_and_negative_offsets(tmp_path):
+    a = _image(tmp_path / "a.png", (200, 100))
+    out = tmp_path / "offsets.mp4"
+    runner = CliRunner()
+    cmd = register({}).click_command
+    res = runner.invoke(cmd, [
+        str(a), "--output", str(out), "--aspect", "16:9",
+        "--overlay-title", "Hello", "--overlay-font", "DejaVuSans",
+        "--overlay-effect", "band", "--overlay-bg", "black",
+        "--overlay-offset-text", "2", "--overlay-offset-band", "-5",
+        "--format", "json",
+    ])
+    assert res.exit_code == 0, res.output
     assert out.is_file()
 
 
@@ -218,3 +235,38 @@ def test_cli_slideshow_rejects_bad_aspect_and_subtitle_without_title(tmp_path):
     res = runner.invoke(cmd, [str(a), "--overlay-subtitle", "only sub"])
     assert res.exit_code != 0
     assert "subtitle" in res.output.lower()
+
+
+def test_bottom_overlay_with_offset_stays_visible_in_portrait_video(tmp_path):
+    """Regression: the YT Thumbnail default offset (bottom + 5%) pushed the
+    title completely below the 1080x1920 frame, so the final video showed no
+    text at all."""
+    from common.media.text_overlay import TextOverlayConfig
+
+    a = _image(tmp_path / "a.png", (1080, 1920), (30, 30, 30))
+    audio = _audio(tmp_path / "voice.wav", 1.0)
+    out = tmp_path / "ad.mp4"
+    overlay = TextOverlayConfig(
+        enabled=True, text="https://technosophia.xyz", vpos="bottom",
+        hpos="center", size="fit", fg="red", bg="black", effect="band",
+        style="bold", band_size=33, size_pct=90.0, offset_pct=5,
+    )
+    build_slideshow(
+        [a], out, audio=audio, aspect="9:16", fit="resize",
+        overlay=overlay, font_family="DejaVuSans", font_style="bold",
+    )
+    frame_path = tmp_path / "frame.png"
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-ss", "0.4",
+         "-i", str(out), "-frames:v", "1", str(frame_path)],
+        check=True,
+    )
+    frame = Image.open(frame_path).convert("RGB")
+    px = frame.load()
+    red = sum(
+        1
+        for y in range(frame.height)
+        for x in range(frame.width)
+        if px[x, y][0] > 150 and px[x, y][1] < 60 and px[x, y][2] < 60
+    )
+    assert red > 500, f"overlay title not visible in the final video (red pixels: {red})"

@@ -137,7 +137,8 @@ input[type=range] { flex:1; padding:0; }
         <div class="row"><label>Style</label><select id="ovStyle"><option value="">— default —</option><option>normal</option><option>bold</option><option>italic</option><option>bold-italic</option></select></div>
         <div class="row"><label>Position</label><select id="ovPos"><option value="">— default —</option><option>top-left</option><option>top-center</option><option>top-right</option><option>middle-left</option><option>middle-center</option><option>middle-right</option><option>bottom-left</option><option>bottom-center</option><option>bottom-right</option></select></div>
         <div class="row"><label>Font size (× %)</label><input id="ovSizePct" type="number" min="10" max="400" step="5" placeholder="100 = default"></div>
-        <div class="row"><label>Drop offset (% down)</label><input id="ovOffset" type="number" min="-50" max="80" step="1" placeholder="0 = default"></div>
+        <div class="row"><label>Text offset (% height; negative = up, positive = down)</label><input id="ovOffsetText" type="number" min="-100" max="100" step="1" placeholder="0 = default"></div>
+        <div class="row"><label>Band offset (% height; negative = up, positive = down)</label><input id="ovOffsetBand" type="number" min="-100" max="100" step="1" placeholder="0 = default"></div>
         <div class="row"><label>Band height (%)</label><input id="ovBand" type="number" min="1" max="50" step="1" placeholder="engine default"></div>
         <div class="row"><button id="overlayBtn">🏷 Apply overlay</button><span id="overlayOut" class="hint"></span></div>
       </div>
@@ -212,7 +213,8 @@ function overlayOpts() {
     effect: el('ovEffect').value, style: el('ovStyle').value,
     band_size: Number(el('ovBand').value) || 0,
     size_pct: Number(el('ovSizePct').value) || 0,
-    offset: Number(el('ovOffset').value) || 0,
+    offset_text: el('ovOffsetText').value === '' ? null : Number(el('ovOffsetText').value),
+    offset_band: el('ovOffsetBand').value === '' ? null : Number(el('ovOffsetBand').value),
     position: el('ovPos').value,
   };
 }
@@ -256,7 +258,8 @@ async function loadConfig() {
   if (d.position) el('ovPos').value = d.position;
   if (d.band_size) el('ovBand').value = d.band_size;
   if (d.size_pct) el('ovSizePct').value = d.size_pct;
-  if (d.offset) el('ovOffset').value = d.offset;
+  el('ovOffsetText').value = d.offset_text ?? 0;
+  el('ovOffsetBand').value = d.offset_band ?? 0;
   window._thumbEngine = c.thumbnail_engine || '';
 }
 async function loadEngines() {

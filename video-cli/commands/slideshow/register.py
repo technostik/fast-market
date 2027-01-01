@@ -51,8 +51,44 @@ def _overlay_defaults() -> dict:
             value = image_cfg.get(img_key, default)
         return value if value not in (None, "") else default
 
+    def _as_int(value) -> int | None:
+        if value in (None, ""):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
     vpos = image_cfg.get("vpos", "bottom") or "bottom"
     hpos = image_cfg.get("hpos", "center") or "center"
+
+    def _legacy_shift(value: int | None) -> int:
+        """Keep an old single positive bottom offset from hiding the overlay
+        on tall frames (it was tuned for 16:9 thumbnails)."""
+        if not value:
+            return 0
+        if vpos == "bottom" and value > 0:
+            return 0
+        if vpos == "top" and value < 0:
+            return 0
+        return value
+
+    def offset_default(pub_key: str, legacy_pub_key: str, img_key: str, legacy_img_key: str) -> int:
+        if pub_key in pub:
+            value = _as_int(pub.get(pub_key))
+            if value is not None:
+                return value
+        legacy = _as_int(pub.get(legacy_pub_key))
+        if legacy:
+            return _legacy_shift(legacy)
+        if img_key in image_cfg:
+            value = _as_int(image_cfg.get(img_key))
+            if value is not None:
+                return value
+        legacy = _as_int(image_cfg.get(legacy_img_key))
+        if legacy:
+            return _legacy_shift(legacy)
+        return 0
     return {
         "font": str(image_cfg.get("font") or "Tomorrow"),
         "position": f"{vpos}-{hpos}",
@@ -63,7 +99,14 @@ def _overlay_defaults() -> dict:
         "style": str(image_cfg.get("style") or "normal"),
         "band_size": int(pick("thumbnail_overlay_band_size", "band_size", 8) or 8),
         "size_pct": float(pick("thumbnail_overlay_size_pct", "size_pct", 100) or 100),
-        "offset": int(pick("thumbnail_overlay_offset", "offset_pct", 0) or 0),
+        "offset_text": offset_default(
+            "thumbnail_overlay_offset_text", "thumbnail_overlay_offset",
+            "offset_text_pct", "offset_pct",
+        ),
+        "offset_band": offset_default(
+            "thumbnail_overlay_offset_band", "thumbnail_overlay_offset",
+            "offset_band_pct", "offset_pct",
+        ),
     }
 
 
@@ -97,7 +140,12 @@ def register(plugin_manifests: dict) -> CommandManifest:
                   help="Font style")
     @click.option("--overlay-band-size", type=int, default=None, help="Band height as %% of height")
     @click.option("--overlay-size-pct", type=float, default=None, help="Font size multiplier (100 = unchanged)")
-    @click.option("--overlay-offset", type=int, default=None, help="Shift text + band down by %% of height")
+    @click.option("--overlay-offset", type=int, default=None,
+                  help="Legacy: shift both text and band by %% of height (+ down, - up)")
+    @click.option("--overlay-offset-text", type=int, default=None,
+                  help="Shift overlay text by %% of height relative to default (negative = up, 0 = default)")
+    @click.option("--overlay-offset-band", type=int, default=None,
+                  help="Shift overlay band by %% of height relative to default (negative = up, 0 = default)")
     @click.option("--format", "-F", "fmt", type=click.Choice(["text", "json"]), default="text",
                   show_default=True, help="Output format")
     def slideshow_cmd(
@@ -121,6 +169,8 @@ def register(plugin_manifests: dict) -> CommandManifest:
         overlay_band_size,
         overlay_size_pct,
         overlay_offset,
+        overlay_offset_text,
+        overlay_offset_band,
         fmt,
     ):
         """Build a short slideshow video from IMAGES and an optional voice track.
@@ -158,7 +208,14 @@ def register(plugin_manifests: dict) -> CommandManifest:
             style=overlay_style or defaults["style"],
             band_size=overlay_band_size if overlay_band_size is not None else defaults["band_size"],
             size_pct=overlay_size_pct if overlay_size_pct is not None else defaults["size_pct"],
-            offset_pct=overlay_offset if overlay_offset is not None else defaults["offset"],
+            offset_text_pct=(
+                overlay_offset_text if overlay_offset_text is not None
+                else (overlay_offset if overlay_offset is not None else defaults["offset_text"])
+            ),
+            offset_band_pct=(
+                overlay_offset_band if overlay_offset_band is not None
+                else (overlay_offset if overlay_offset is not None else defaults["offset_band"])
+            ),
         )
         title = (overlay_title or "").strip()
         subtitle = (overlay_subtitle or "").strip()

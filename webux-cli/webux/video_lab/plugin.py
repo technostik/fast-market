@@ -349,8 +349,42 @@ def _ad_overlay_defaults(profile: str | None = None) -> dict[str, Any]:
             value = image_cfg.get(img_key, default)
         return value if value not in (None, "") else default
 
+    def _as_int(value) -> int | None:
+        if value in (None, ""):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
     vpos = image_cfg.get("vpos", "bottom") or "bottom"
     hpos = image_cfg.get("hpos", "center") or "center"
+
+    def _legacy_shift(value: int | None) -> int:
+        if not value:
+            return 0
+        if vpos == "bottom" and value > 0:
+            return 0
+        if vpos == "top" and value < 0:
+            return 0
+        return value
+
+    def offset_default(pub_key: str, legacy_pub_key: str, img_key: str, legacy_img_key: str) -> int:
+        if pub_key in pub:
+            value = _as_int(pub.get(pub_key))
+            if value is not None:
+                return value
+        legacy = _as_int(pub.get(legacy_pub_key))
+        if legacy:
+            return _legacy_shift(legacy)
+        if img_key in image_cfg:
+            value = _as_int(image_cfg.get(img_key))
+            if value is not None:
+                return value
+        legacy = _as_int(image_cfg.get(legacy_img_key))
+        if legacy:
+            return _legacy_shift(legacy)
+        return 0
     return {
         "position": f"{vpos}-{hpos}",
         "font": str(image_cfg.get("font") or "Tomorrow"),
@@ -361,7 +395,14 @@ def _ad_overlay_defaults(profile: str | None = None) -> dict[str, Any]:
         "style": str(image_cfg.get("style") or "normal"),
         "band_size": int(pick("thumbnail_overlay_band_size", "band_size", 8) or 8),
         "size_pct": float(pick("thumbnail_overlay_size_pct", "size_pct", 100) or 100),
-        "offset": int(pick("thumbnail_overlay_offset", "offset_pct", 0) or 0),
+        "offset_text": offset_default(
+            "thumbnail_overlay_offset_text", "thumbnail_overlay_offset",
+            "offset_text_pct", "offset_pct",
+        ),
+        "offset_band": offset_default(
+            "thumbnail_overlay_offset_band", "thumbnail_overlay_offset",
+            "offset_band_pct", "offset_pct",
+        ),
     }
 
 
@@ -403,6 +444,12 @@ def _load_ad_draft(profile: str) -> dict[str, Any]:
                 if key == "overlay" and isinstance(value, dict):
                     merged = dict(draft["overlay"])
                     merged.update(value)
+                    legacy = value.get("offset")
+                    if legacy not in (None, ""):
+                        if "offset_text" not in value:
+                            merged["offset_text"] = legacy
+                        if "offset_band" not in value:
+                            merged["offset_band"] = legacy
                     draft["overlay"] = merged
                 else:
                     draft[key] = value
@@ -1606,7 +1653,9 @@ class AdRequest(BaseModel):
     overlay_style: str = ""
     overlay_band_size: int | None = None
     overlay_size_pct: float | None = None
-    overlay_offset: int | None = None
+    overlay_offset: int | None = None  # legacy: applies to both offsets when set
+    overlay_offset_text: int | None = None
+    overlay_offset_band: int | None = None
     output: str = ""
     profile: str = ""
 
@@ -1636,6 +1685,8 @@ def _ad_request_draft(req: AdRequest) -> dict[str, Any]:
             "style": req.overlay_style,
             "band_size": req.overlay_band_size,
             "size_pct": req.overlay_size_pct,
+            "offset_text": req.overlay_offset_text,
+            "offset_band": req.overlay_offset_band,
             "offset": req.overlay_offset,
         },
         "output": req.output,
@@ -1720,13 +1771,23 @@ def _ad_overlay_values(req: AdRequest, profile: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Invalid overlay style {style!r}")
     band_size = req.overlay_band_size if req.overlay_band_size is not None else defaults["band_size"]
     size_pct = req.overlay_size_pct if req.overlay_size_pct is not None else defaults["size_pct"]
-    offset = req.overlay_offset if req.overlay_offset is not None else defaults["offset"]
+    legacy_offset = req.overlay_offset
+    offset_text = (
+        req.overlay_offset_text if req.overlay_offset_text is not None
+        else (legacy_offset if legacy_offset is not None else defaults["offset_text"])
+    )
+    offset_band = (
+        req.overlay_offset_band if req.overlay_offset_band is not None
+        else (legacy_offset if legacy_offset is not None else defaults["offset_band"])
+    )
     if not (0 <= int(band_size) <= 100):
         raise HTTPException(status_code=400, detail="band_size must be between 0 and 100")
     if not (1 <= float(size_pct) <= 1000):
         raise HTTPException(status_code=400, detail="size_pct must be between 1 and 1000")
-    if not (-100 <= int(offset) <= 100):
-        raise HTTPException(status_code=400, detail="offset must be between -100 and 100")
+    if not (-100 <= int(offset_text) <= 100):
+        raise HTTPException(status_code=400, detail="text offset must be between -100 and 100")
+    if not (-100 <= int(offset_band) <= 100):
+        raise HTTPException(status_code=400, detail="band offset must be between -100 and 100")
     return {
         "position": position,
         "font": str(chosen(req.overlay_font, "font")),
@@ -1737,7 +1798,8 @@ def _ad_overlay_values(req: AdRequest, profile: str) -> dict[str, Any]:
         "style": style,
         "band_size": int(band_size),
         "size_pct": float(size_pct),
-        "offset": int(offset),
+        "offset_text": int(offset_text),
+        "offset_band": int(offset_band),
     }
 
 
@@ -1893,7 +1955,8 @@ async def advertisement(req: AdRequest):
             "--overlay-style", overlay["style"],
             "--overlay-band-size", str(overlay["band_size"]),
             "--overlay-size-pct", f"{overlay['size_pct']:g}",
-            "--overlay-offset", str(overlay["offset"]),
+            "--overlay-offset-text", str(overlay["offset_text"]),
+            "--overlay-offset-band", str(overlay["offset_band"]),
         ]
         if subtitle:
             slideshow_cmd += ["--overlay-subtitle", subtitle]

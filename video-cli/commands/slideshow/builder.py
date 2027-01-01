@@ -274,6 +274,7 @@ def build_slideshow(
                     font_family=font_family,
                     font_style=effective_style,
                     subtitle=subtitle or "",
+                    clamp=True,
                 ).convert("RGB")
             slide_path = tmp_dir / f"slide_{index:04d}.png"
             slide.save(slide_path, format="PNG")

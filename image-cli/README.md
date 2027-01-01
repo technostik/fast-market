@@ -204,6 +204,9 @@ image generate "a serene mountain landscape at sunset" [OPTIONS]
 | `--overlay-effect` | Background effect: `none`/`box`/`shadow`/`band` | band |
 | `--overlay-style` | Font style: `normal`/`bold`/`italic`/`bold-italic` | normal |
 | `--overlay-band-size` | Band height as % of image height (band effect) | 8 |
+| `--overlay-offset-text` | Text vertical offset in % of height relative to default (negative = up, 0 = default) | 0 |
+| `--overlay-offset-band` | Band vertical offset in % of height relative to default (negative = up, 0 = default) | 0 |
+| `--overlay-offset` | Legacy: shift both text and band by the same % | none |
 | `-v, --verbose` | Enable verbose logging | |
 
 **Examples:**
@@ -308,6 +311,9 @@ image overlay INPUT_IMAGE --title "My Title" [OPTIONS]
 | `--overlay-effect` | `none`/`box`/`shadow`/`band` | band |
 | `--overlay-style` | `normal`/`bold`/`italic`/`bold-italic` | normal |
 | `--overlay-band-size` | Band height as % of image height | 8 |
+| `--overlay-offset-text` | Text vertical offset in % of height relative to default (negative = up, 0 = default) | 0 |
+| `--overlay-offset-band` | Band vertical offset in % of height relative to default (negative = up, 0 = default) | 0 |
+| `--overlay-offset` | Legacy: shift both text and band by the same % | none |
 | `-F, --format` | Output format (json/text) | text |
 
 **Examples:**

@@ -775,8 +775,8 @@ async def _run_pipeline_core(job: Job, from_step: int) -> None:
         from .utils import append_overlay_flags, append_subtitle_flag, publish_overlay
         if overlay_title:
             cmd = append_subtitle_flag(cmd, job.thumbnail_overlay_subtitle)
-        fg, bg, effect, size_pct, offset, band_size = publish_overlay(pub_cfg)
-        cmd = append_overlay_flags(cmd, fg, bg, effect, size_pct, offset, band_size)
+        fg, bg, effect, size_pct, offset_text, offset_band, band_size = publish_overlay(pub_cfg)
+        cmd = append_overlay_flags(cmd, fg, bg, effect, size_pct, offset_text, offset_band, band_size)
 
         rc, full_stdout = await _run_capture(s3, *cmd)
         if _finish_step(job, s3, rc):
