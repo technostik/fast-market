@@ -79,6 +79,7 @@ The shared Click group also accepts these global options:
 | `video extract-audio INPUT... -o OUTPUT.ogg` | Extract the audio track to OGG (video ignored), optionally after removing silence |
 | `video duration INPUT` | Print a video duration in seconds |
 | `video assemble IMAGE AUDIO` | Create a Ken Burns clip from an image and audio |
+| `video slideshow IMAGES...` | Build a short 16:9 or 9:16 slideshow from images + optional voice track/overlay |
 | `video generate PROMPT` | Generate a video from text (or a still image) via fal.ai |
 | `video lipsync PHOTO AUDIO` | Animate a still photo with speech audio (SadTalker, offline) |
 | `video pipeline INPUT` | Run silence removal, ASS transcription, and subtitle burn-in |
@@ -362,6 +363,23 @@ JSON output contains the output path, audio duration, and probed dimensions:
 }
 ```
 
+### `video slideshow IMAGES...`
+
+Build an MP4 slideshow from one or more images and an optional audio/voice track.
+
+```bash
+video slideshow img1.png img2.jpg --audio voice.wav -o ad.mp4 \
+  --aspect 9:16 --fit crop --durations 2,3.5 \
+  --overlay-title "Promo" --overlay-subtitle "Ce soir"
+```
+
+- **Aspect**: `--aspect 16:9` (default, 1920×1080) or `9:16` (1080×1920).
+- **Image fit**: `resize` (default, stretch to the frame), `crop` (cover then centre-crop), `pad` (contain, centred on black bands).
+- **Timing**: the audio/voice duration drives the clip. By default each image gets an equal share; `--durations 2,3,2.5` sets each image's seconds (one value repeats). If the sum differs from the audio length, the last image is extended or the tail trimmed. Without `--audio`, length is the sum of durations (or `--duration` per image, default 3 s).
+- **Overlay**: `--overlay-title` burns a text overlay on every fitted slide; optional `--overlay-subtitle`. Style defaults come from the image config's `overlay` section and the YouTube publish `thumbnail_overlay_*` values (identical to YT Thumbnail); override with `--overlay-position`, `--overlay-font`, `--overlay-size`, `--overlay-fg`, `--overlay-bg`, `--overlay-effect`, `--overlay-style`, `--overlay-band-size`, `--overlay-size-pct`, `--overlay-offset`.
+- **Output**: H.264 `yuv420p` + AAC (when audio present), `+faststart`; stdout prints the output path, or a JSON summary with `--format json` (path, duration, width, height, aspect, durations). Status/warnings go to stderr.
+- **Implementation**: `commands/slideshow/builder.py` pre-renders each slide with Pillow + the shared overlay renderer (`common/media/text_overlay.py`), then concatenates stills and audio with ffmpeg in a temporary folder beside the output.
+
 ### `video generate PROMPT`
 
 Generate a video from a text prompt with fal.ai (cloud queue API), optionally animated from a still image.
@@ -557,7 +575,7 @@ The `webux-cli` publishing workflows use the granular commands so each processin
 - `webux-cli/webux/long_publish/pipeline.py` invokes silence removal, transcription, and concatenation.
 - `webux-cli/webux/short_publish/utils.py` invokes `video duration`.
 - `webux-cli/webux/storyboard/pipeline.py` invokes `video assemble`.
-- `webux-cli/webux/video_lab` invokes `video podcast` and `video extract-audio` from its podcast card (video inputs are used as audio).
+- `webux-cli/webux/video_lab` invokes `video podcast`/`video extract-audio` from its podcast card and `video slideshow` from its Advertisement tab (with TTS generated via `sound speak`).
 
 ## Features
 
@@ -568,6 +586,7 @@ The `webux-cli` publishing workflows use the granular commands so each processin
 - Fast stream-copy trimming
 - MoviePy concatenation with re-encoding
 - Image-plus-audio Ken Burns assembly
+- Image slideshow video (16:9 / 9:16, resize/crop/pad, per-image durations, optional text overlay)
 - Cloud text/image-to-video generation via fal.ai
 - Offline photo lip-sync via SadTalker
 - Combined pipeline with local or Modal execution
@@ -582,7 +601,7 @@ Install the system FFmpeg tools and ensure both binaries are on `PATH`. `cut`, `
 
 ### A media test reports `ModuleNotFoundError`
 
-The local media implementations import `moviepy` and `faster_whisper` at operation time. Install the `video-cli` dependencies with the editable install command before running the full suite. `assemble` also imports Pillow, so ensure that package is installed when using that command.
+The local media implementations import `moviepy` and `faster_whisper` at operation time. Install the `video-cli` dependencies with the editable install command before running the full suite. `assemble` and `slideshow` use Pillow, which is declared in `video-cli/pyproject.toml`.
 
 ### `Silent video — no non-silent segments detected`
 

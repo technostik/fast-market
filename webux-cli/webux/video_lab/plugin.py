@@ -14,7 +14,9 @@ a publish would be erased.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -31,7 +33,11 @@ from pydantic import BaseModel
 
 from common import structlog
 from common.core.config import load_tool_config
-from common.core.paths import get_profiles_config_base, get_tool_config_path
+from common.core.paths import (
+    get_profiles_config_base,
+    get_tool_config_path,
+    get_tool_data_dir,
+)
 from common.core.profile import SHARED, resolve_profile
 from core.security import _assert_path_safe
 
@@ -86,11 +92,29 @@ _MIME = {
 
 # Common to every profile, stored in profiles/_shared/webux/config.yaml.
 DEFAULT_BACKGROUND_PATH = "~/Vidéos/Background"
+DEFAULT_AD_IMAGES_PATH = "~/Images"
 _BACKGROUND_CONFIG_KEY = "video_lab"
+
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+_ENGINE_LINE_RE = re.compile(r"--engine\s*\[([^\]]+)\]")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_AD_OVERLAY_POSITIONS = {
+    "top-left", "top-center", "top-right",
+    "middle-left", "middle-center", "middle-right",
+    "bottom-left", "bottom-center", "bottom-right",
+}
+_AD_OVERLAY_EFFECTS = {"none", "box", "shadow", "band"}
+_AD_OVERLAY_STYLES = {"normal", "bold", "italic", "bold-italic"}
+_AD_FIT_MODES = {"resize", "crop", "pad"}
+_AD_ASPECTS = {"16:9", "9:16"}
 
 
 def _video() -> str:
     return shutil.which("video") or "video"
+
+
+def _sound() -> str:
+    return shutil.which("sound") or "sound"
 
 
 # `video remove-silence --show-config` prints one effective-params line:
@@ -250,6 +274,214 @@ def _background_extensions(profile: str | None = None) -> set[str]:
         (_allowed_extensions(_load_publish_cfg(profile)) - AUDIO_SUFFIXES)
         | {".mp4", ".mkv", ".mov", ".webm", ".m4v"}
     )
+
+
+# ── Advertisement builder (slideshow + TTS) ──────────────────────────────────
+
+
+def _ad_images_path() -> str:
+    """Effective advertisement image folder: webux config, then the default."""
+    try:
+        cfg = load_tool_config("webux") or {}
+        section = cfg.get(_BACKGROUND_CONFIG_KEY)
+        if isinstance(section, dict) and section.get("ad_images_path"):
+            return str(section["ad_images_path"])
+    except Exception as exc:  # noqa: BLE001 - fall back to the default folder
+        logger.warning("video_lab_ad_images_config_unreadable", error=str(exc))
+    return DEFAULT_AD_IMAGES_PATH
+
+
+def _ad_images_root() -> Path:
+    return Path(_ad_images_path()).expanduser().resolve()
+
+
+def _validate_ad_image(source: str) -> Path:
+    p = Path(source).expanduser().resolve()
+    if not p.is_file():
+        raise HTTPException(status_code=400, detail=f"Image not found: {p}")
+    _assert_path_safe(p, [_ad_images_root()])
+    if p.suffix.lower() not in _IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported image type {p.suffix!r}; expected {sorted(_IMAGE_EXTENSIONS)}",
+        )
+    return p
+
+
+def _ad_dir(profile: str) -> Path:
+    return get_tool_data_dir("webux", profile or resolve_profile()) / "ads"
+
+
+def _ad_state_path(profile: str) -> Path:
+    return _ad_dir(profile) / "draft.json"
+
+
+def _ad_overlay_defaults(profile: str | None = None) -> dict[str, Any]:
+    """YT-Thumbnail-style overlay defaults: publish panel, then image config."""
+    old = os.environ.get("FASTMARKET_PROFILE")
+    if profile:
+        os.environ["FASTMARKET_PROFILE"] = profile
+    pub: dict = {}
+    image_cfg: dict = {}
+    try:
+        try:
+            cfg = load_tool_config("youtube") or {}
+            pub = ((cfg.get("youtube") or {}).get("publish") or {}) if isinstance(cfg, dict) else {}
+        except Exception:
+            pub = {}
+        try:
+            img = load_tool_config("image") or {}
+            image_cfg = img.get("overlay", {}) if isinstance(img, dict) else {}
+            if not isinstance(image_cfg, dict):
+                image_cfg = {}
+        except Exception:
+            image_cfg = {}
+    finally:
+        if profile:
+            if old is None:
+                os.environ.pop("FASTMARKET_PROFILE", None)
+            else:
+                os.environ["FASTMARKET_PROFILE"] = old
+
+    def pick(pub_key: str, img_key: str, default):
+        value = pub.get(pub_key)
+        if value in (None, "", 0):
+            value = image_cfg.get(img_key, default)
+        return value if value not in (None, "") else default
+
+    vpos = image_cfg.get("vpos", "bottom") or "bottom"
+    hpos = image_cfg.get("hpos", "center") or "center"
+    return {
+        "position": f"{vpos}-{hpos}",
+        "font": str(image_cfg.get("font") or "Tomorrow"),
+        "size": str(image_cfg.get("size") or "fit"),
+        "fg": str(pick("thumbnail_overlay_fg", "fg", "blue")),
+        "bg": str(pick("thumbnail_overlay_bg", "bg", "light green")),
+        "effect": str(pick("thumbnail_overlay_effect", "effect", "band")),
+        "style": str(image_cfg.get("style") or "normal"),
+        "band_size": int(pick("thumbnail_overlay_band_size", "band_size", 8) or 8),
+        "size_pct": float(pick("thumbnail_overlay_size_pct", "size_pct", 100) or 100),
+        "offset": int(pick("thumbnail_overlay_offset", "offset_pct", 0) or 0),
+    }
+
+
+def _ad_default_draft(profile: str | None = None) -> dict[str, Any]:
+    return {
+        "text": "",
+        "engine": "",
+        "voice": "",
+        "language": "",
+        "speed": None,
+        "accelerate": None,
+        "images": [],
+        "durations": [],
+        "aspect": "16:9",
+        "fit": "resize",
+        "fps": 30,
+        "overlay_title": "",
+        "overlay_subtitle": "",
+        "overlay": _ad_overlay_defaults(profile),
+        "output": "",
+        "last_output": "",
+        "last_voice": "",
+        "last_error": "",
+        "updated_at": None,
+    }
+
+
+def _load_ad_draft(profile: str) -> dict[str, Any]:
+    draft = _ad_default_draft(profile)
+    path = _ad_state_path(profile)
+    if path.exists():
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 - a corrupt draft must not break the tab
+            logger.warning("video_lab_ad_draft_unreadable", path=str(path), error=str(exc))
+            saved = {}
+        if isinstance(saved, dict):
+            for key, value in saved.items():
+                if key == "overlay" and isinstance(value, dict):
+                    merged = dict(draft["overlay"])
+                    merged.update(value)
+                    draft["overlay"] = merged
+                else:
+                    draft[key] = value
+    return draft
+
+
+def _write_ad_draft(profile: str, draft: dict[str, Any]) -> dict[str, Any]:
+    merged = _load_ad_draft(profile)
+    for key, value in draft.items():
+        if key == "overlay" and isinstance(value, dict):
+            overlay = dict(merged.get("overlay") or {})
+            overlay.update(value)
+            merged["overlay"] = overlay
+        elif key in _AD_DRAFT_KEYS:
+            merged[key] = value
+    merged["updated_at"] = time.time()
+    path = _ad_state_path(profile)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return merged
+
+
+_AD_DRAFT_KEYS = {
+    "text", "engine", "voice", "language", "speed", "accelerate",
+    "images", "durations", "aspect", "fit", "fps",
+    "overlay_title", "overlay_subtitle", "overlay", "output",
+    "last_output", "last_voice", "last_error",
+}
+
+
+async def _sound_engines() -> list[str]:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _sound(), "speak", "--help",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+    except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    match = _ENGINE_LINE_RE.search(_ANSI_RE.sub("", out.decode(errors="replace")))
+    if not match:
+        return []
+    return [e for e in match.group(1).split("|") if e]
+
+
+def _sound_default_engine(profile: str | None = None) -> str:
+    old = os.environ.get("FASTMARKET_PROFILE")
+    if profile:
+        os.environ["FASTMARKET_PROFILE"] = profile
+    try:
+        cfg = load_tool_config("sound") or {}
+        return str(cfg.get("default_engine") or "") if isinstance(cfg, dict) else ""
+    except Exception:
+        return ""
+    finally:
+        if profile:
+            if old is None:
+                os.environ.pop("FASTMARKET_PROFILE", None)
+            else:
+                os.environ["FASTMARKET_PROFILE"] = old
+
+
+def _ad_tts_key(profile: str, req: "AdRequest") -> str:
+    payload = {
+        "profile": profile,
+        "text": (req.text or "").strip(),
+        "engine": (req.engine or "").strip(),
+        "voice": (req.voice or "").strip(),
+        "language": (req.language or "").strip(),
+        "speed": req.speed,
+        "accelerate": req.accelerate,
+    }
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 # ── Job model ────────────────────────────────────────────────────────────────
@@ -738,31 +970,44 @@ async def get_config(profile: str | None = Query(default=None)):
         "silence_defaults": await _effective_silence_defaults(profile),
         "background_path": _background_path(),
         "background_root": str(_background_root()),
+        "ad_images_path": _ad_images_path(),
+        "ad_images_root": str(_ad_images_root()),
     }
 
 
 class ConfigRequest(BaseModel):
-    background_path: str = DEFAULT_BACKGROUND_PATH
+    background_path: str | None = None
+    ad_images_path: str | None = None
 
 
 @router.post("/config")
 async def save_config(req: ConfigRequest):
-    """Persist the background folder in the _shared (all-profile) config.
+    """Persist the background / ad image folders in the _shared (all-profile) config.
 
-    Only ``video_lab.background_path`` is touched, so profile themes and every
-    other webux setting written to that file are preserved.
+    Only ``video_lab`` keys are touched, so profile themes and every other
+    webux setting written to that file are preserved.
     """
-    value = (req.background_path or "").strip() or DEFAULT_BACKGROUND_PATH
     config = _load_webux_shared_config()
     section = config.get(_BACKGROUND_CONFIG_KEY)
     section = dict(section) if isinstance(section, dict) else {}
-    section["background_path"] = value
+    if req.background_path is not None:
+        section["background_path"] = (req.background_path or "").strip() or DEFAULT_BACKGROUND_PATH
+    if req.ad_images_path is not None:
+        section["ad_images_path"] = (req.ad_images_path or "").strip() or DEFAULT_AD_IMAGES_PATH
     config[_BACKGROUND_CONFIG_KEY] = section
     try:
         _save_webux_shared_config(config)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to save config: {exc}") from exc
-    return {"ok": True, "background_path": value, "background_root": str(Path(value).expanduser().resolve())}
+    background = section.get("background_path") or DEFAULT_BACKGROUND_PATH
+    ad_images = section.get("ad_images_path") or DEFAULT_AD_IMAGES_PATH
+    return {
+        "ok": True,
+        "background_path": background,
+        "background_root": str(Path(background).expanduser().resolve()),
+        "ad_images_path": ad_images,
+        "ad_images_root": str(Path(ad_images).expanduser().resolve()),
+    }
 
 
 class SilenceDefaultsRequest(BaseModel):
@@ -964,7 +1209,14 @@ async def preview(
     if not profile:
         profile = resolve_profile()
     path = Path(file).expanduser().resolve()
-    roots = [_background_root()] if scope == "background" else [_source_root(profile)]
+    if scope == "background":
+        roots = [_background_root()]
+    elif scope == "images":
+        roots = [_ad_images_root()]
+    elif scope == "ad":
+        roots = [_ad_dir(profile)]
+    else:
+        roots = [_source_root(profile)]
     _assert_path_safe(path, roots)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
@@ -1321,3 +1573,360 @@ async def extract_audio(req: ExtractAudioRequest):
         _run_command_job(job, cmd, out, timeout=_SPAWN_TIMEOUT_S)
     )
     return {"job_id": job.job_id, "output": str(out)}
+
+
+# ── API: advertisement builder (TTS + slideshow) ─────────────────────────────
+
+
+class AdDraftRequest(BaseModel):
+    profile: str = ""
+    draft: dict[str, Any] = {}
+
+
+class AdRequest(BaseModel):
+    text: str
+    engine: str = ""
+    voice: str = ""
+    language: str = ""
+    speed: float | None = None
+    accelerate: float | None = None
+    images: list[str]
+    durations: list[float] | None = None
+    aspect: str = "16:9"
+    fit: str = "resize"
+    fps: int = 30
+    overlay_title: str = ""
+    overlay_subtitle: str = ""
+    overlay_position: str = ""
+    overlay_font: str = ""
+    overlay_size: str = ""
+    overlay_fg: str = ""
+    overlay_bg: str = ""
+    overlay_effect: str = ""
+    overlay_style: str = ""
+    overlay_band_size: int | None = None
+    overlay_size_pct: float | None = None
+    overlay_offset: int | None = None
+    output: str = ""
+    profile: str = ""
+
+
+def _ad_request_draft(req: AdRequest) -> dict[str, Any]:
+    return {
+        "text": req.text,
+        "engine": req.engine,
+        "voice": req.voice,
+        "language": req.language,
+        "speed": req.speed,
+        "accelerate": req.accelerate,
+        "images": list(req.images),
+        "durations": list(req.durations) if req.durations is not None else [],
+        "aspect": req.aspect,
+        "fit": req.fit,
+        "fps": req.fps,
+        "overlay_title": req.overlay_title,
+        "overlay_subtitle": req.overlay_subtitle,
+        "overlay": {
+            "position": req.overlay_position,
+            "font": req.overlay_font,
+            "size": req.overlay_size,
+            "fg": req.overlay_fg,
+            "bg": req.overlay_bg,
+            "effect": req.overlay_effect,
+            "style": req.overlay_style,
+            "band_size": req.overlay_band_size,
+            "size_pct": req.overlay_size_pct,
+            "offset": req.overlay_offset,
+        },
+        "output": req.output,
+    }
+
+
+@router.get("/ad/state")
+async def ad_state(profile: str | None = Query(default=None)):
+    if not profile:
+        profile = resolve_profile()
+    engines = await _sound_engines()
+    draft = _load_ad_draft(profile)
+    last_output = str(draft.get("last_output") or "")
+    last_voice = str(draft.get("last_voice") or "")
+    return {
+        "profile": profile,
+        "draft": draft,
+        "last_output_exists": bool(last_output) and Path(last_output).expanduser().is_file(),
+        "last_voice_exists": bool(last_voice) and Path(last_voice).expanduser().is_file(),
+        "overlay_defaults": _ad_overlay_defaults(profile),
+        "tts": {
+            "engines": engines,
+            "default_engine": _sound_default_engine(profile),
+        },
+        "ad_images_path": _ad_images_path(),
+        "ad_images_root": str(_ad_images_root()),
+    }
+
+
+@router.post("/ad/draft")
+async def save_ad_draft(req: AdDraftRequest):
+    profile = (req.profile or resolve_profile()).strip()
+    if not profile or "/" in profile or "\\" in profile or ".." in profile:
+        raise HTTPException(status_code=400, detail=f"Invalid profile {profile!r}")
+    if not isinstance(req.draft, dict):
+        raise HTTPException(status_code=400, detail="draft must be an object")
+    draft = _write_ad_draft(profile, req.draft)
+    return {"ok": True, "draft": draft}
+
+
+@router.get("/list-ad-images")
+async def list_ad_images(profile: str | None = Query(default=None)):
+    del profile
+    root = _ad_images_root()
+    if not root.is_dir():
+        return {"files": [], "source_path": str(root), "error": f"Image folder not found: {root}"}
+    entries = []
+    for file in root.iterdir():
+        if not file.is_file() or file.suffix.lower() not in _IMAGE_EXTENSIONS:
+            continue
+        try:
+            file.resolve().relative_to(root)
+        except (OSError, ValueError):
+            continue  # symlink escaping the image folder
+        entries.append(file)
+    entries.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    return {
+        "files": [
+            {"name": f.name, "path": str(f), "mtime": f.stat().st_mtime}
+            for f in entries
+        ],
+        "source_path": str(root),
+    }
+
+
+def _ad_overlay_values(req: AdRequest, profile: str) -> dict[str, Any]:
+    defaults = _ad_overlay_defaults(profile)
+
+    def chosen(value, key: str, *, allow_none: bool = False):
+        if value in (None, ""):
+            return defaults[key]
+        return value
+
+    position = str(chosen(req.overlay_position, "position"))
+    if position not in _AD_OVERLAY_POSITIONS:
+        raise HTTPException(status_code=400, detail=f"Invalid overlay position {position!r}")
+    effect = str(chosen(req.overlay_effect, "effect"))
+    if effect not in _AD_OVERLAY_EFFECTS:
+        raise HTTPException(status_code=400, detail=f"Invalid overlay effect {effect!r}")
+    style = str(chosen(req.overlay_style, "style"))
+    if style not in _AD_OVERLAY_STYLES:
+        raise HTTPException(status_code=400, detail=f"Invalid overlay style {style!r}")
+    band_size = req.overlay_band_size if req.overlay_band_size is not None else defaults["band_size"]
+    size_pct = req.overlay_size_pct if req.overlay_size_pct is not None else defaults["size_pct"]
+    offset = req.overlay_offset if req.overlay_offset is not None else defaults["offset"]
+    if not (0 <= int(band_size) <= 100):
+        raise HTTPException(status_code=400, detail="band_size must be between 0 and 100")
+    if not (1 <= float(size_pct) <= 1000):
+        raise HTTPException(status_code=400, detail="size_pct must be between 1 and 1000")
+    if not (-100 <= int(offset) <= 100):
+        raise HTTPException(status_code=400, detail="offset must be between -100 and 100")
+    return {
+        "position": position,
+        "font": str(chosen(req.overlay_font, "font")),
+        "size": str(chosen(req.overlay_size, "size")),
+        "fg": str(chosen(req.overlay_fg, "fg")),
+        "bg": str(chosen(req.overlay_bg, "bg")),
+        "effect": effect,
+        "style": style,
+        "band_size": int(band_size),
+        "size_pct": float(size_pct),
+        "offset": int(offset),
+    }
+
+
+async def _run_ad_job(
+    job: LabJob,
+    *,
+    profile: str,
+    out_path: Path,
+    voice_path: Path,
+    text_path: Path,
+    need_tts: bool,
+    tts_cmd: list[str],
+    slideshow_cmd: list[str],
+) -> None:
+    tts_step = job.steps[0]
+    slide_step = job.steps[1]
+    try:
+        if need_tts:
+            rc = await _run_step(job, tts_step, tts_cmd, timeout=_SPAWN_TIMEOUT_S)
+            await _finish_step(tts_step, rc, [voice_path])
+            if voice_path.stat().st_size <= 0:
+                raise RuntimeError("TTS produced an empty audio file")
+        else:
+            now = time.time()
+            tts_step.status = "skipped"
+            tts_step.start_time = tts_step.end_time = now
+            tts_step.output = f"Reusing cached voice ({voice_path.name})"
+
+        rc = await _run_step(job, slide_step, slideshow_cmd, timeout=_SPAWN_TIMEOUT_S)
+        await _finish_step(slide_step, rc, [out_path])
+        job.status = "done"
+    except Exception as exc:  # noqa: BLE001 - surfaced in the UI
+        job.status = "error"
+        job.error = f"{type(exc).__name__}: {exc}"
+        for step in (tts_step, slide_step):
+            if step.status == "running":
+                step.status = "error"
+                step.end_time = time.time()
+                step.output = (step.output + f"\n[error] {job.error}").strip()
+    finally:
+        job.end_time = time.time()
+        try:
+            if out_path.exists():
+                job.duration_seconds = await _get_video_duration_cli(str(out_path))
+        except Exception:
+            pass
+        try:
+            if job.status == "done":
+                _write_ad_draft(profile, {
+                    "last_output": str(out_path),
+                    "last_voice": str(voice_path),
+                    "last_error": "",
+                })
+            else:
+                _write_ad_draft(profile, {
+                    "last_voice": str(voice_path) if voice_path.exists() else "",
+                    "last_error": job.error,
+                })
+        except Exception:
+            pass
+
+
+@router.post("/advertisement")
+async def advertisement(req: AdRequest):
+    profile = (req.profile or resolve_profile()).strip()
+    if not profile:
+        profile = resolve_profile()
+
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Enter the voice-over text to synthesize")
+    if not req.images:
+        raise HTTPException(status_code=400, detail="Select at least one image")
+
+    aspect = (req.aspect or "16:9").strip()
+    if aspect not in _AD_ASPECTS:
+        raise HTTPException(status_code=400, detail=f"Invalid aspect {aspect!r}; expected 16:9 or 9:16")
+    fit = (req.fit or "resize").strip()
+    if fit not in _AD_FIT_MODES:
+        raise HTTPException(status_code=400, detail=f"Invalid fit mode {fit!r}; expected resize, crop or pad")
+    if not (1 <= int(req.fps) <= 120):
+        raise HTTPException(status_code=400, detail="fps must be between 1 and 120")
+    if req.speed is not None and req.speed <= 0:
+        raise HTTPException(status_code=400, detail="speed must be greater than 0")
+    if req.accelerate is not None and not (0.25 <= req.accelerate <= 4.0):
+        raise HTTPException(status_code=400, detail="accelerate must be between 0.25 and 4.0")
+    if (req.overlay_subtitle or "").strip() and not (req.overlay_title or "").strip():
+        raise HTTPException(status_code=400, detail="Overlay subtitle requires an overlay title")
+
+    images = [_validate_ad_image(raw) for raw in req.images]
+    if req.durations is not None:
+        if len(req.durations) != len(images):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Expected {len(images)} durations (one per image), got {len(req.durations)}",
+            )
+        if any(not math.isfinite(float(d)) or float(d) <= 0 for d in req.durations):
+            raise HTTPException(status_code=400, detail="Every image duration must be greater than 0 seconds")
+    overlay = _ad_overlay_values(req, profile)
+
+    if _is_busy():
+        raise HTTPException(status_code=409, detail="A Video Lab job is already running")
+
+    root = _source_root(profile)
+    out = _resolve_output(root, req.output, "ad", ".mp4")
+    voice_key = _ad_tts_key(profile, req)
+    ad_dir = _ad_dir(profile)
+    ad_dir.mkdir(parents=True, exist_ok=True)
+    voice_path = ad_dir / f"voice_{voice_key[:16]}.wav"
+    text_path = ad_dir / f"voice_{voice_key[:16]}.txt"
+    need_tts = not (voice_path.is_file() and voice_path.stat().st_size > 0)
+
+    _write_ad_draft(profile, _ad_request_draft(req))
+
+    engine = (req.engine or "").strip()
+    tts_cmd = [_sound(), "speak", "--file", str(text_path), "--output", str(voice_path), "--format", "json"]
+    if engine:
+        tts_cmd += ["--engine", engine]
+    if (req.voice or "").strip():
+        tts_cmd += ["--voice", req.voice.strip()]
+    if (req.language or "").strip():
+        tts_cmd += ["--language", req.language.strip()]
+    if req.speed is not None:
+        tts_cmd += ["--speed", f"{req.speed:g}"]
+    if req.accelerate is not None:
+        tts_cmd += ["--accelerate", f"{req.accelerate:g}"]
+    if need_tts:
+        text_path.write_text(text, encoding="utf-8")
+
+    title = (req.overlay_title or "").strip()
+    subtitle = (req.overlay_subtitle or "").strip()
+    slideshow_cmd = [
+        _video(), "slideshow",
+        *[str(p) for p in images],
+        "--audio", str(voice_path),
+        "--aspect", aspect,
+        "--fit", fit,
+        "--fps", str(int(req.fps)),
+        "--output", str(out),
+        "--format", "json",
+    ]
+    if req.durations is not None:
+        slideshow_cmd += ["--durations", ",".join(f"{float(d):g}" for d in req.durations)]
+    if title:
+        slideshow_cmd += [
+            "--overlay-title", title,
+            "--overlay-position", overlay["position"],
+            "--overlay-font", overlay["font"],
+            "--overlay-size", overlay["size"],
+            "--overlay-fg", overlay["fg"],
+            "--overlay-bg", overlay["bg"],
+            "--overlay-effect", overlay["effect"],
+            "--overlay-style", overlay["style"],
+            "--overlay-band-size", str(overlay["band_size"]),
+            "--overlay-size-pct", f"{overlay['size_pct']:g}",
+            "--overlay-offset", str(overlay["offset"]),
+        ]
+        if subtitle:
+            slideshow_cmd += ["--overlay-subtitle", subtitle]
+
+    pub = _load_publish_cfg(profile)
+    job = LabJob(
+        job_id=str(uuid.uuid4()),
+        source=str(images[0]),
+        profile=profile,
+        language=str(pub.get("language", "fr")),
+        model=str(pub.get("model", "medium")),
+        kind="advertisement",
+        sources=[str(p) for p in images],
+        output=str(out),
+        steps=[
+            LabStep("Generate voice (TTS)" if need_tts else "Voice (cached)"),
+            LabStep(f"Build slideshow ({len(images)} image(s), {aspect}, {fit})"),
+        ],
+        operations=["advertisement"],
+    )
+    job.files["ad"] = str(out)
+    job.files["ad_voice"] = str(voice_path)
+    _jobs[job.job_id] = job
+    asyncio.create_task(
+        _run_ad_job(
+            job,
+            profile=profile,
+            out_path=out,
+            voice_path=voice_path,
+            text_path=text_path,
+            need_tts=need_tts,
+            tts_cmd=tts_cmd,
+            slideshow_cmd=slideshow_cmd,
+        )
+    )
+    return {"job_id": job.job_id, "output": str(out), "voice_cached": not need_tts}

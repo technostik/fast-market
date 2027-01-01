@@ -151,6 +151,17 @@ Songs are written to `<workdir>/soundlab/music_<engine>_<stamp>.wav`, with the l
 
 API prefix: `/api/soundlab/`
 
+### 🎬 Video Lab
+
+A tabbed lab organised into **Process**, **Merge**, **Podcast & Audio** and **Advertisement**.
+
+- **Process** — pick a source video/audio and run silence removal / ASS / TXT / JSON transcription locally, via Modal, or Groq.
+- **Merge** — concatenate compatible clips with stream copy (`video concat --copy`).
+- **Podcast & Audio** — merge clips, remove silence and either extract OGG (`video extract-audio`) or loop a background video (`video podcast`).
+- **Advertisement** — write a voice-over script: TTS audio is generated automatically with `sound speak`, images are picked from a configurable folder (⚙ Config → advertisement images folder) with per-image optional durations, output aspect 16:9/9:16, fit `resize`/`crop`/`pad`, and an optional YT-Thumbnail-style text overlay. The whole draft (script, TTS settings, image order, durations, aspect/fit, overlay, output) and last result are persisted server-side per profile in `<profile data>/webux/ads/draft.json` via `GET /ad/state` and `POST /ad/draft`, so a server restart restores the last attempt. Generated voices are cached by text + voice settings, so changing only images/aspect/overlay reuses the same TTS audio. The build runs `video slideshow` as a lab job (`POST /advertisement`, busy-guarded) and previews the resulting video and voice track.
+
+API prefix: `/api/video_lab/`
+
 ### 👁 Monitor (from `monitor-cli`)
 
 If `monitor-cli` is installed, a **Monitor** tab appears automatically, showing trigger logs, running status, and diagnostics. See `monitor-cli/README.md` for details.

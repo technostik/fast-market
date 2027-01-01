@@ -1042,3 +1042,310 @@ def test_start_with_default_silence_leaves_overrides_empty(tmp_path, monkeypatch
     assert job.silence_threshold is None
     assert job.silence_min_duration is None
     assert job.steps[0].name == "Remove silence"
+
+
+# ── advertisement builder (TTS + slideshow) ─────────────────────────────────
+
+
+def _patch_ad(monkeypatch, tmp_path, root):
+    _patch_common(monkeypatch, root)
+    images = tmp_path / "images"
+    images.mkdir(exist_ok=True)
+    ads = tmp_path / "ads"
+
+    async def engines():
+        return ["neutts", "kokoro"]
+
+    monkeypatch.setattr(plugin, "_ad_images_path", lambda: str(images))
+    monkeypatch.setattr(plugin, "_ad_images_root", lambda: images.resolve())
+    monkeypatch.setattr(plugin, "_ad_dir", lambda profile: ads)
+    monkeypatch.setattr(plugin, "_ad_overlay_defaults", lambda profile=None: {
+        "position": "bottom-center", "font": "DejaVuSans", "size": "fit",
+        "fg": "white", "bg": "black", "effect": "band", "style": "bold",
+        "band_size": 8, "size_pct": 100, "offset": 0,
+    })
+    monkeypatch.setattr(plugin, "_sound_engines", engines)
+    monkeypatch.setattr(plugin, "_sound_default_engine", lambda profile=None: "neutts")
+    return images, ads
+
+
+def _install_ad_runner(monkeypatch, calls: list[list[str]]):
+    async def fake_run_step(job, step, cmd, timeout=None):
+        calls.append(list(cmd))
+        out = cmd[cmd.index("--output") + 1] if "--output" in cmd else cmd[cmd.index("-o") + 1]
+        Path(out).write_text("out")
+        return 0
+
+    monkeypatch.setattr(plugin, "_run_step", fake_run_step)
+
+
+def test_ad_draft_persists_on_disk_and_is_restored(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, ads = _patch_ad(monkeypatch, tmp_path, root)
+    (images / "a.png").write_text("x")
+
+    draft = {
+        "text": "Bonjour, découvrez notre offre.",
+        "engine": "kokoro", "voice": "ff_siwis", "language": "fr",
+        "speed": 1.1, "accelerate": 1.0,
+        "images": [str(images / "a.png")],
+        "durations": [2.5],
+        "aspect": "9:16", "fit": "pad", "fps": 30,
+        "overlay_title": "Promo", "overlay_subtitle": "Ce soir",
+        "overlay": {
+            "position": "top-center", "font": "DejaVuSans", "size": "fit",
+            "fg": "yellow", "bg": "black", "effect": "box", "style": "bold",
+            "band_size": 10, "size_pct": 110, "offset": 2,
+        },
+        "output": "promo_juin",
+    }
+    res = _client().post("/api/video_lab/ad/draft", json={"profile": "test", "draft": draft})
+    assert res.status_code == 200, res.text
+    assert (ads / "draft.json").is_file()
+
+    state = _client().get("/api/video_lab/ad/state", params={"profile": "test"}).json()
+    saved = state["draft"]
+    assert saved["text"] == draft["text"]
+    assert saved["images"] == draft["images"]
+    assert saved["durations"] == [2.5]
+    assert saved["aspect"] == "9:16" and saved["fit"] == "pad"
+    assert saved["overlay_title"] == "Promo"
+    assert saved["overlay"]["effect"] == "box"
+    assert state["tts"]["engines"] == ["neutts", "kokoro"]
+    assert state["tts"]["default_engine"] == "neutts"
+    assert state["overlay_defaults"]["font"] == "DejaVuSans"
+
+
+def test_ad_state_restores_last_result_after_restart(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, ads = _patch_ad(monkeypatch, tmp_path, root)
+    image = images / "a.png"
+    image.write_text("x")
+    out = root / "ad.mp4"
+    out.write_text("video")
+    voice = ads / "voice.wav"
+    ads.mkdir(exist_ok=True)
+    voice.write_text("audio")
+    _client().post("/api/video_lab/ad/draft", json={"profile": "test", "draft": {
+        "text": "hello", "images": [str(image)],
+        "last_output": str(out), "last_voice": str(voice), "last_error": "",
+    }})
+    # New process / server restart: only the file on disk remains.
+    state = _client().get("/api/video_lab/ad/state", params={"profile": "test"}).json()
+    assert state["last_output_exists"] is True
+    assert state["last_voice_exists"] is True
+    assert state["draft"]["last_output"] == str(out)
+
+
+def test_list_ad_images_and_preview_scopes(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, ads = _patch_ad(monkeypatch, tmp_path, root)
+    (images / "a.png").write_text("x")
+    (images / "b.webp").write_text("x")
+    (images / "notes.txt").write_text("x")
+    ads.mkdir(exist_ok=True)
+    (ads / "voice.wav").write_text("audio")
+
+    res = _client().get("/api/video_lab/list-ad-images", params={"profile": "test"})
+    assert res.status_code == 200
+    names = sorted(item["name"] for item in res.json()["files"])
+    assert names == ["a.png", "b.webp"]
+
+    ok = _client().get("/api/video_lab/preview", params={
+        "file": str(images / "a.png"), "scope": "images", "profile": "test",
+    })
+    assert ok.status_code == 200
+    ok_voice = _client().get("/api/video_lab/preview", params={
+        "file": str(ads / "voice.wav"), "scope": "ad", "profile": "test",
+    })
+    assert ok_voice.status_code == 200
+
+    outside = tmp_path / "secret.png"
+    outside.write_text("x")
+    denied = _client().get("/api/video_lab/preview", params={
+        "file": str(outside), "scope": "images", "profile": "test",
+    })
+    assert denied.status_code == 403
+
+
+def test_advertisement_validation(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, _ads = _patch_ad(monkeypatch, tmp_path, root)
+    image = images / "a.png"
+    image.write_text("x")
+    outside = tmp_path / "outside.png"
+    outside.write_text("x")
+    base = {
+        "text": "hello", "images": [str(image)], "profile": "test",
+        "overlay_position": "bottom-center", "overlay_font": "DejaVuSans",
+        "overlay_size": "fit", "overlay_fg": "white", "overlay_bg": "black",
+        "overlay_effect": "band", "overlay_style": "bold",
+        "overlay_band_size": 8, "overlay_size_pct": 100, "overlay_offset": 0,
+    }
+
+    def post(**overrides):
+        payload = dict(base)
+        payload.update(overrides)
+        return _client().post("/api/video_lab/advertisement", json=payload)
+
+    assert post(text="   ").status_code == 400
+    assert post(images=[]).status_code == 400
+    assert post(images=[str(outside)]).status_code == 403
+    assert post(aspect="4:3").status_code == 400
+    assert post(fit="stretch").status_code == 400
+    assert post(durations=[1.0, 2.0]).status_code == 400
+    assert post(durations=[0]).status_code == 400
+    assert post(overlay_subtitle="sub", overlay_title="").status_code == 400
+    assert post(overlay_effect="blink").status_code == 400
+    assert post(overlay_band_size=150).status_code == 400
+    assert post(fps=0).status_code == 400
+
+
+def test_advertisement_rejects_when_busy(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, _ads = _patch_ad(monkeypatch, tmp_path, root)
+    image = images / "a.png"
+    image.write_text("x")
+    job = plugin.LabJob(
+        job_id="busy", source=str(root / "a.mp4"), profile="test",
+        language="fr", model="medium",
+    )
+    monkeypatch.setattr(plugin, "_jobs", {"busy": job})
+    res = _client().post("/api/video_lab/advertisement", json={
+        "text": "hello", "images": [str(image)], "profile": "test",
+    })
+    assert res.status_code == 409
+
+
+def test_advertisement_builds_tts_and_slideshow_then_reuses_voice(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, ads = _patch_ad(monkeypatch, tmp_path, root)
+    image = images / "a.png"
+    image.write_text("x")
+    calls: list[list[str]] = []
+    _install_ad_runner(monkeypatch, calls)
+
+    payload = {
+        "text": "Découvrez notre offre exceptionnelle.",
+        "engine": "kokoro", "voice": "ff_siwis", "language": "fr", "speed": 1.1,
+        "images": [str(image)], "durations": [2.5],
+        "aspect": "9:16", "fit": "crop", "fps": 30,
+        "overlay_title": "Promo", "overlay_subtitle": "Ce soir",
+        "overlay_position": "top-center", "overlay_font": "DejaVuSans",
+        "overlay_size": "fit", "overlay_fg": "yellow", "overlay_bg": "black",
+        "overlay_effect": "box", "overlay_style": "bold",
+        "overlay_band_size": 10, "overlay_size_pct": 110, "overlay_offset": 2,
+        "output": "promo", "profile": "test",
+    }
+    response = _run_endpoint(lambda: plugin.advertisement(plugin.AdRequest(**payload)))
+    assert response["voice_cached"] is False
+    assert response["output"].endswith("promo.mp4")
+    assert len(calls) == 2
+    tts_cmd, slide_cmd = calls
+    assert tts_cmd[:3] == [plugin._sound(), "speak", "--file"]
+    assert "--engine" in tts_cmd and "kokoro" in tts_cmd
+    assert "--voice" in tts_cmd and "ff_siwis" in tts_cmd
+    assert "--language" in tts_cmd and "fr" in tts_cmd
+    assert "--speed" in tts_cmd and "1.1" in tts_cmd
+    assert slide_cmd[0] == "video" or slide_cmd[0].endswith("video")
+    assert slide_cmd[1] == "slideshow"
+    assert "--audio" in slide_cmd
+    assert "--aspect" in slide_cmd and "9:16" in slide_cmd
+    assert "--fit" in slide_cmd and "crop" in slide_cmd
+    assert "--durations" in slide_cmd and "2.5" in slide_cmd
+    for flag, value in [
+        ("--overlay-title", "Promo"), ("--overlay-subtitle", "Ce soir"),
+        ("--overlay-position", "top-center"), ("--overlay-effect", "box"),
+        ("--overlay-style", "bold"), ("--overlay-band-size", "10"),
+        ("--overlay-size-pct", "110"), ("--overlay-offset", "2"),
+    ]:
+        assert flag in slide_cmd
+        assert slide_cmd[slide_cmd.index(flag) + 1] == value
+
+    job = plugin._jobs[response["job_id"]]
+    assert job.kind == "advertisement"
+    assert job.status == "done"
+    assert job.steps[0].status == "done"
+    assert job.steps[1].status == "done"
+    out_path = response["output"]
+    assert Path(out_path).is_file()
+    assert job.files["ad"] == out_path
+    assert job.files["ad_voice"].endswith(".wav")
+
+    state = _client().get("/api/video_lab/ad/state", params={"profile": "test"}).json()
+    assert state["draft"]["last_output"] == out_path
+    assert state["last_output_exists"] is True
+
+    # Same text + voice settings only changed aspect/fit -> TTS is reused.
+    second_payload = dict(payload, aspect="16:9", output="promo2")
+    second = _run_endpoint(lambda: plugin.advertisement(plugin.AdRequest(**second_payload)))
+    assert second["voice_cached"] is True
+    assert len(calls) == 3  # only the slideshow command ran
+    assert calls[2][1] == "slideshow"
+    second_job = plugin._jobs[second["job_id"]]
+    assert second_job.steps[0].status == "skipped"
+    assert second_job.steps[1].status == "done"
+
+
+def test_advertisement_failure_is_saved_in_draft(tmp_path, monkeypatch):
+    root = tmp_path / "videos"
+    root.mkdir()
+    images, _ads = _patch_ad(monkeypatch, tmp_path, root)
+    image = images / "a.png"
+    image.write_text("x")
+
+    async def failing_run_step(job, step, cmd, timeout=None):
+        return 1
+
+    monkeypatch.setattr(plugin, "_run_step", failing_run_step)
+    response = _run_endpoint(lambda: plugin.advertisement(plugin.AdRequest(
+        text="hello", images=[str(image)], profile="test",
+    )))
+    job = plugin._jobs[response["job_id"]]
+    assert job.status == "error"
+    state = _client().get("/api/video_lab/ad/state", params={"profile": "test"}).json()
+    assert "failed" in state["draft"]["last_error"].lower()
+    assert state["draft"]["text"] == "hello"
+    assert state["draft"]["images"] == [str(image)]
+
+
+def test_config_can_save_ad_images_folder_alongside_background(tmp_path, monkeypatch):
+    import yaml
+
+    root = tmp_path / "videos"
+    root.mkdir()
+    _patch_common(monkeypatch, root)
+    config_path = tmp_path / "webux" / "config.yaml"
+    config_path.parent.mkdir()
+    config_path.write_text("video_lab: {background_path: /tmp/bg}\n", encoding="utf-8")
+    monkeypatch.setattr(plugin, "_webux_shared_config_path", lambda: config_path)
+
+    res = _client().post("/api/video_lab/config", json={
+        "ad_images_path": str(tmp_path / "images"),
+    })
+    assert res.status_code == 200
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert data["video_lab"]["background_path"] == "/tmp/bg"
+    assert data["video_lab"]["ad_images_path"] == str(tmp_path / "images")
+    assert res.json()["ad_images_path"] == str(tmp_path / "images")
+
+
+def test_frontend_has_tabs_and_advertisement_builder():
+    html = (Path(__file__).parent.parent / "webux" / "video_lab" / "frontend.html").read_text(encoding="utf-8")
+    for tab in ("process", "merge", "podcast", "ad"):
+        assert f'data-tab="{tab}"' in html
+        assert f'id="tab-{tab}"' in html
+    for element_id in (
+        "adText", "adEngine", "adImagePick",
+        "adImagesQueue", "adOverlayTitle", "adAspect", "adFit",
+        "adOutput", "adBuildBtn", "adVideo", "cfgAdImagesPath",
+    ):
+        assert f'id="{element_id}"' in html
+    assert "/advertisement" in html
+    assert "/ad/state" in html and "/ad/draft" in html

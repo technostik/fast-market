@@ -72,6 +72,17 @@
     .statusLine.err { color:var(--error, #f66); }
     .statusLine.ok { color:var(--success, #7c7); }
     select[multiple] { min-height:120px; }
+    .tabs { display:flex; gap:6px; flex-wrap:wrap; margin:0 0 14px; }
+    .tab-btn { padding:8px 14px; font-size:14px; }
+    .tab-btn.active { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+    .tab-panel { display:none; }
+    .tab-panel.active { display:block; }
+    .ad-qrow .thumb { width:42px; height:42px; object-fit:cover; border-radius:4px; background:#000; flex-shrink:0; }
+    .ad-qrow input.adDur { width:78px; padding:4px 6px; font-size:12px; flex-shrink:0; }
+    .ad-qrow .qmeta { min-width:14px; }
+    textarea#adText { width:100%; resize:vertical; font-family:inherit; }
+    #adVideo { max-height:420px; }
+    .ad-voice-audio { width:100%; margin-top:8px; }
   </style>
 </head>
 <body>
@@ -80,7 +91,7 @@
     <div class="row spread">
       <div>
         <div style="font-size:17px; font-weight:700;">🎬 Video Lab</div>
-        <div class="hint">Pick one file and run silence/subtitle operations, merge clips, extract audio to OGG, or build a podcast (audio or video treated as audio) with a looping background. Results are written next to the source.</div>
+        <div class="hint">Run silence/subtitle operations, merge clips, extract audio to OGG, build a podcast with a looping background, or create a short advertisement from images + auto-generated voice-over. Each tool has its own tab.</div>
       </div>
       <div class="row">
         <label for="labProfile" style="white-space:nowrap;" title="Profile used for the source folder, language and Whisper model. Defaults to the toolbar profile.">Profile</label>
@@ -93,18 +104,29 @@
     </div>
   </div>
 
+  <div class="tabs" id="labTabs">
+    <button type="button" class="tab-btn active" data-tab="process">🎞 Process</button>
+    <button type="button" class="tab-btn" data-tab="merge">🔗 Merge</button>
+    <button type="button" class="tab-btn" data-tab="podcast">🎙 Podcast &amp; Audio</button>
+    <button type="button" class="tab-btn" data-tab="ad">📣 Advertisement</button>
+  </div>
+
   <div class="config-toggle" id="cfgToggle">⚙ Config (click to show)</div>
   <div class="config-panel" id="cfgPanel">
     <div class="row">
       <label style="flex:1; min-width:240px;">Background video folder
         <input type="text" id="cfgBackgroundPath" placeholder="~/Vidéos/Background">
       </label>
+      <label style="flex:1; min-width:240px;">Advertisement images folder
+        <input type="text" id="cfgAdImagesPath" placeholder="~/Images">
+      </label>
       <button type="button" id="cfgSave">Save</button>
       <span id="cfgStatus" class="statusLine"></span>
     </div>
-    <div class="hint">Shared by every profile. Used by “Podcast from audio or video” to pick a silent loop video.</div>
+    <div class="hint">Shared by every profile. Backgrounds are used by “Podcast &amp; Audio”; advertisement images by the “Advertisement” tab.</div>
   </div>
 
+  <div class="tab-panel active" id="tab-process">
   <div class="layout">
     <div>
       <div class="card">
@@ -232,7 +254,9 @@
     </div>
   </div>
 
-  <div class="layout">
+  </div>
+
+  <div class="tab-panel" id="tab-merge">
     <div class="card">
       <div style="font-size:15px; font-weight:600;">🔗 Merge clips</div>
       <div class="hint">Concatenate video or audio clips in the order below. Streams are copied (no re-encode), so every clip must share codec, resolution and container.</div>
@@ -248,7 +272,9 @@
         <span id="mergeStatus" class="statusLine"></span>
       </div>
     </div>
+  </div>
 
+  <div class="tab-panel" id="tab-podcast">
     <div class="card">
       <div style="font-size:15px; font-weight:600;">🎙 Podcast from audio or video</div>
       <div class="hint">Merge clips, remove silence, then either extract the audio as OGG or loop a silent background video underneath. Video files are treated as audio: their video track is ignored.</div>
@@ -280,6 +306,139 @@
       <div class="hint" id="podcastHint"></div>
     </div>
   </div>
+
+  <div class="tab-panel" id="tab-ad">
+    <div class="layout">
+      <div>
+        <div class="card">
+          <div style="font-size:15px; font-weight:600;">📣 Advertisement</div>
+          <div class="hint">Write the voice-over text; the voice track is generated automatically with TTS (and reused when text + voice settings are unchanged). Pick images, choose 16:9 or 9:16, optionally overlay text, then build.</div>
+          <label style="margin-top:10px;">Voice-over text
+            <textarea id="adText" rows="5" placeholder="Your ad script…"></textarea>
+          </label>
+          <div class="opts">
+            <label>Voice engine
+              <select id="adEngine"><option value="">engine default</option></select>
+            </label>
+            <label>Voice (optional)
+              <input type="text" id="adVoice" placeholder="engine default">
+            </label>
+            <label>Language (optional)
+              <input type="text" id="adLanguage" placeholder="engine default">
+            </label>
+            <label>Speed (optional)
+              <input type="number" id="adSpeed" step="0.05" min="0.1" placeholder="engine default">
+            </label>
+            <label>Accelerate (optional)
+              <input type="number" id="adAccelerate" step="0.05" min="0.25" max="4" placeholder="1.0">
+            </label>
+          </div>
+          <div class="hint" id="adTtsHint">Generated audio is cached in the profile data folder and the whole draft (text, images, durations, aspect, fit, overlay, output) is saved on the server, so it is restored even after a server restart.</div>
+        </div>
+
+        <div class="card">
+          <div style="font-size:15px; font-weight:600;">🖼 Images</div>
+          <div class="hint" id="adImagesHint">Images from the advertisement image folder (set it in ⚙ Config).</div>
+          <div class="row" style="margin-top:10px;">
+            <select id="adImagePick" multiple size="7" style="flex:1; min-width:200px;"></select>
+            <button type="button" id="adImageAdd">Add →</button>
+            <button type="button" id="adImageReverse" title="Reverse image order">⇅</button>
+            <button type="button" id="adImageReload" title="Reload images">🔄</button>
+          </div>
+          <div class="queue" id="adImagesQueue"></div>
+          <div class="hint" id="adQueueHint"></div>
+          <div class="hint">By default every image gets an equal share of the voice duration. To set durations explicitly, fill every field (clear them all to return to equal split).</div>
+        </div>
+
+        <div class="card">
+          <div style="font-size:15px; font-weight:600;">✦ Text overlay (optional)</div>
+          <div class="hint">Same renderer and defaults as the YT Thumbnail overlay; burned onto every slide of the final frame.</div>
+          <div class="row" style="margin-top:10px;">
+            <label style="flex:1; min-width:200px;">Title
+              <input type="text" id="adOverlayTitle" placeholder="Optional overlay title">
+            </label>
+            <label style="flex:1; min-width:200px;">Subtitle (top, smaller)
+              <input type="text" id="adOverlaySubtitle" placeholder="Optional subtitle">
+            </label>
+          </div>
+          <div class="opts">
+            <label>Position
+              <select id="adOverlayPosition">
+                <option value="top-left">top-left</option><option value="top-center">top-center</option><option value="top-right">top-right</option>
+                <option value="middle-left">middle-left</option><option value="middle-center">middle-center</option><option value="middle-right">middle-right</option>
+                <option value="bottom-left">bottom-left</option><option value="bottom-center">bottom-center</option><option value="bottom-right">bottom-right</option>
+              </select>
+            </label>
+            <label>Font<input type="text" id="adOverlayFont" placeholder="Tomorrow"></label>
+            <label>Size<input type="text" id="adOverlaySize" placeholder="fit or 48"></label>
+            <label>Text color<input type="text" id="adOverlayFg" placeholder="blue"></label>
+            <label>Background<input type="text" id="adOverlayBg" placeholder="light green or none"></label>
+            <label>Effect
+              <select id="adOverlayEffect">
+                <option value="band">band</option><option value="box">box</option>
+                <option value="shadow">shadow</option><option value="none">none</option>
+              </select>
+            </label>
+            <label>Style
+              <select id="adOverlayStyle">
+                <option value="normal">normal</option><option value="bold">bold</option>
+                <option value="italic">italic</option><option value="bold-italic">bold-italic</option>
+              </select>
+            </label>
+            <label>Band size (%)<input type="number" id="adOverlayBandSize" min="0" max="100" step="1"></label>
+            <label>Size multiplier (%)<input type="number" id="adOverlaySizePct" min="1" max="1000" step="5"></label>
+            <label>Vertical offset (%)<input type="number" id="adOverlayOffset" min="-100" max="100" step="1"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="font-size:15px; font-weight:600;">⚙ Output &amp; build</div>
+          <div class="opts">
+            <label>Aspect
+              <select id="adAspect">
+                <option value="16:9">16:9 · landscape (1920×1080)</option>
+                <option value="9:16">9:16 · portrait (1080×1920)</option>
+              </select>
+            </label>
+            <label>Image fit
+              <select id="adFit">
+                <option value="resize">resize (stretch)</option>
+                <option value="crop">crop (cover + centre)</option>
+                <option value="pad">pad (black bands)</option>
+              </select>
+            </label>
+            <label>FPS<input type="number" id="adFps" min="1" max="120" step="1"></label>
+            <label style="flex:1; min-width:180px;">Output name
+              <input type="text" id="adOutput" placeholder="output name (extension added)">
+            </label>
+          </div>
+          <div class="row" style="margin-top:12px;">
+            <button type="button" class="primary" id="adBuildBtn">Build advertisement</button>
+            <span id="adStatus" class="statusLine"></span>
+          </div>
+          <div class="hint" id="adDraftHint"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <div class="row spread">
+            <div style="font-size:15px; font-weight:600;">Progress</div>
+            <span class="pill" id="adJobPill">idle</span>
+          </div>
+          <div class="steps" id="adSteps"></div>
+          <pre id="adConsole"></pre>
+        </div>
+
+        <div class="card" id="adResultsCard" style="display:none;">
+          <div style="font-size:15px; font-weight:600; margin-bottom:6px;">Result</div>
+          <div id="adResults"></div>
+          <video id="adVideo" controls preload="metadata" style="margin-top:10px;"></video>
+          <div class="hint" id="adLastInfo" style="word-break:break-all;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -294,6 +453,8 @@ const LABELS = {
   merge: 'Merged file',
   podcast: 'Podcast video',
   audio: 'Audio (.ogg)',
+  ad: 'Advertisement video',
+  ad_voice: 'Generated voice track',
 };
 
 let currentFile = null;
@@ -503,6 +664,8 @@ async function loadConfig(force){
   updateSilenceUi();
   const bgPath = document.getElementById('cfgBackgroundPath');
   if (bgPath && (force || !bgPath.value)) bgPath.value = cfg.background_path || '';
+  const adPath = document.getElementById('cfgAdImagesPath');
+  if (adPath && (force || !adPath.value)) adPath.value = cfg.ad_images_path || '';
   updateEngineUi();
   document.getElementById('sourceHint').textContent =
     `Videos and audio from ${cfg.video_source_path}` +
@@ -791,14 +954,16 @@ async function loadBackgrounds(){
 
 async function saveConfigPanel(){
   const input = document.getElementById('cfgBackgroundPath');
+  const adInput = document.getElementById('cfgAdImagesPath');
   const status = document.getElementById('cfgStatus');
   const value = input.value.trim();
+  const adValue = adInput ? adInput.value.trim() : '';
   status.textContent = 'Saving…';
   status.className = 'statusLine';
   const r = await fetch(`${API}/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ background_path: value }),
+    body: JSON.stringify({ background_path: value, ad_images_path: adValue }),
   }).catch(() => null);
   if (!r || !r.ok){
     let detail = 'Could not save';
@@ -809,9 +974,10 @@ async function saveConfigPanel(){
   }
   const data = await r.json();
   input.value = data.background_path || value;
+  if (adInput) adInput.value = data.ad_images_path || adValue;
   status.textContent = 'Saved (all profiles)';
   status.className = 'statusLine ok';
-  await loadBackgrounds();
+  await Promise.all([loadBackgrounds(), loadAdImages()]);
 }
 
 async function startApiJob(endpoint, payload, kind){
@@ -881,7 +1047,8 @@ function setRunning(value){
   document.getElementById('fileSelect').disabled = value;
   document.getElementById('reloadBtn').disabled = value;
   document.getElementById('labProfile').disabled = value;
-  for (const id of ['mergeAdd', 'podcastAdd', 'audioBtn', 'bgReload', 'cfgSave', 'podcastRemoveSilence']){
+  for (const id of ['mergeAdd', 'podcastAdd', 'audioBtn', 'bgReload', 'cfgSave', 'podcastRemoveSilence',
+                    'adBuildBtn', 'adImageAdd', 'adImageReload', 'adImageReverse']){
     const el = document.getElementById(id);
     if (el) el.disabled = value;
   }
@@ -1059,17 +1226,467 @@ async function reloadAll(){
   await loadConfig();
   await loadFiles();
   await loadBackgrounds();
+  await loadAdState();
+  await loadAdImages();
+}
+
+// ── Tabs ────────────────────────────────────────────────────────────────────
+
+const TAB_KEY = 'video_lab_tab_v1';
+function showTab(name){
+  if (!['process', 'merge', 'podcast', 'ad'].includes(name)) name = 'process';
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+  try { localStorage.setItem(TAB_KEY, name); } catch {}
+}
+function initTabs(){
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => showTab(btn.dataset.tab));
+  });
+  let saved = '';
+  try { saved = localStorage.getItem(TAB_KEY) || ''; } catch {}
+  showTab(saved || 'process');
+}
+
+// ── Advertisement builder ───────────────────────────────────────────────────
+
+const AD_OVERLAY_FIELDS = {
+  position: 'adOverlayPosition', font: 'adOverlayFont', size: 'adOverlaySize',
+  fg: 'adOverlayFg', bg: 'adOverlayBg', effect: 'adOverlayEffect',
+  style: 'adOverlayStyle', band_size: 'adOverlayBandSize',
+  size_pct: 'adOverlaySizePct', offset: 'adOverlayOffset',
+};
+let adQueue = [];
+let adImagesCache = [];
+let adDefaults = {};
+let adReady = false;
+let adSaveTimer = null;
+let currentAdJob = null;
+let adPollTimer = null;
+
+function setAdStatus(text, cls){
+  const el = document.getElementById('adStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'statusLine' + (cls ? ' ' + cls : '');
+}
+
+function _adVal(id){
+  const el = document.getElementById(id);
+  return el ? String(el.value ?? '').trim() : '';
+}
+function _adOptionalNumber(id){
+  const el = document.getElementById(id);
+  if (!el) return null;
+  return _parseOptionalNumber(el.value);
+}
+
+function _adPick(saved, fallback){
+  if (saved === null || saved === undefined || saved === '') return fallback;
+  return saved;
+}
+
+function _adImageName(path){
+  const found = adImagesCache.find(f => f.path === path);
+  return found ? found.name : path.split('/').pop();
+}
+
+function _adQueueDurations(){
+  const values = adQueue.map(item => String(item.duration ?? '').trim());
+  const filled = values.filter(v => v !== '').length;
+  if (!filled) return { state: 'auto', durations: null, values };
+  if (filled !== adQueue.length) return { state: 'partial', durations: null, values };
+  const nums = values.map(v => Number(v));
+  if (nums.some(v => !Number.isFinite(v) || v <= 0)) return { state: 'invalid', durations: null, values };
+  return { state: 'set', durations: nums, values };
+}
+
+function renderAdQueueHint(){
+  const hint = document.getElementById('adQueueHint');
+  if (!hint) return;
+  if (!adQueue.length){ hint.textContent = ''; return; }
+  const info = _adQueueDurations();
+  if (info.state === 'set'){
+    const total = info.durations.reduce((a, b) => a + b, 0);
+    hint.textContent = `${adQueue.length} image(s) · durations total ${total.toFixed(2)} s (the last image adjusts to the voice length if needed)`;
+  } else if (info.state === 'partial'){
+    hint.textContent = `${adQueue.length} image(s) · fill every duration or clear all fields for an equal split`;
+  } else if (info.state === 'invalid'){
+    hint.textContent = `${adQueue.length} image(s) · every duration must be a number greater than 0`;
+  } else {
+    hint.textContent = `${adQueue.length} image(s) · equal split of the voice duration`;
+  }
+}
+
+function renderAdQueue(){
+  const box = document.getElementById('adImagesQueue');
+  if (!box) return;
+  if (!adQueue.length){
+    box.innerHTML = '<div class="hint">No images added yet.</div>';
+    renderAdQueueHint();
+    return;
+  }
+  const prof = pageProfile();
+  box.innerHTML = adQueue.map((item, index) => {
+    const name = _adImageName(item.path);
+    const thumb = `${API}/preview?scope=images&file=${encodeURIComponent(item.path)}&profile=${encodeURIComponent(prof)}`;
+    return `<div class="qrow ad-qrow">
+      <span class="qidx">${index + 1}</span>
+      <img class="thumb" src="${thumb}" alt="" onerror="this.style.visibility='hidden'">
+      <span class="qname" title="${esc(item.path)}">${esc(name)}</span>
+      <input class="adDur" type="number" data-i="${index}" min="0.1" step="0.1" placeholder="auto"
+             title="Duration in seconds (leave all blank for equal split)" value="${esc(item.duration ?? '')}">
+      <span class="qmeta">s</span>
+      <button type="button" data-i="${index}" data-act="up" ${index === 0 ? 'disabled' : ''} title="Move up">↑</button>
+      <button type="button" data-i="${index}" data-act="down" ${index === adQueue.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+      <button type="button" data-i="${index}" data-act="remove" title="Remove">✕</button>
+    </div>`;
+  }).join('');
+  renderAdQueueHint();
+}
+
+function collectAdDraft(){
+  const overlay = {};
+  for (const [key, id] of Object.entries(AD_OVERLAY_FIELDS)){
+    const el = document.getElementById(id);
+    if (!el) { overlay[key] = null; continue; }
+    if (key === 'band_size' || key === 'size_pct' || key === 'offset'){
+      overlay[key] = _parseOptionalNumber(el.value);
+    } else {
+      overlay[key] = String(el.value ?? '').trim();
+    }
+  }
+  return {
+    text: _adVal('adText'),
+    engine: _adVal('adEngine'),
+    voice: _adVal('adVoice'),
+    language: _adVal('adLanguage'),
+    speed: _adOptionalNumber('adSpeed'),
+    accelerate: _adOptionalNumber('adAccelerate'),
+    images: adQueue.map(item => item.path),
+    durations: adQueue.map(item => _parseOptionalNumber(item.duration)),
+    aspect: _adVal('adAspect') || '16:9',
+    fit: _adVal('adFit') || 'resize',
+    fps: _adOptionalNumber('adFps') || 30,
+    overlay_title: _adVal('adOverlayTitle'),
+    overlay_subtitle: _adVal('adOverlaySubtitle'),
+    overlay,
+    output: _adVal('adOutput'),
+  };
+}
+
+async function saveAdDraft(){
+  if (!adReady) return;
+  const draft = collectAdDraft();
+  const r = await fetch(`${API}/ad/draft`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile: pageProfile(), draft }),
+  }).catch(() => null);
+  const hint = document.getElementById('adDraftHint');
+  if (!hint) return;
+  if (r && r.ok){
+    hint.textContent = `Draft saved on the server at ${new Date().toLocaleTimeString()} — restored after a restart.`;
+    hint.className = 'hint';
+  } else {
+    hint.textContent = 'Could not save the draft';
+    hint.className = 'hint';
+  }
+}
+
+function scheduleAdSave(){
+  if (!adReady) return;
+  clearTimeout(adSaveTimer);
+  adSaveTimer = setTimeout(saveAdDraft, 500);
+}
+
+function loadAdState(force){
+  clearTimeout(adSaveTimer);
+  const prof = pageProfile();
+  const qs = prof ? '?profile=' + encodeURIComponent(prof) : '';
+  return fetch(`${API}/ad/state${qs}`).then(r => r.ok ? r.json() : null).then(data => {
+    if (!data) return;
+    adDefaults = data.overlay_defaults || {};
+    const d = data.draft || {};
+    adReady = false;
+
+    const eng = document.getElementById('adEngine');
+    const engines = (data.tts && data.tts.engines) || [];
+    const defEngine = (data.tts && data.tts.default_engine) || '';
+    eng.innerHTML = '';
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = 'engine default' + (defEngine ? ` (${defEngine})` : '');
+    eng.appendChild(defOpt);
+    for (const name of engines){
+      const opt = document.createElement('option');
+      opt.value = name; opt.textContent = name;
+      eng.appendChild(opt);
+    }
+    const wantedEngine = d.engine || '';
+    if (wantedEngine && ![...eng.options].some(o => o.value === wantedEngine)){
+      const opt = document.createElement('option');
+      opt.value = wantedEngine; opt.textContent = wantedEngine;
+      eng.appendChild(opt);
+    }
+    eng.value = wantedEngine;
+    if (defEngine && !engines.includes(defEngine)){
+      const opt = document.createElement('option');
+      opt.value = defEngine; opt.textContent = defEngine;
+      eng.appendChild(opt);
+    }
+
+    document.getElementById('adText').value = d.text || '';
+    document.getElementById('adVoice').value = d.voice || '';
+    document.getElementById('adLanguage').value = d.language || '';
+    document.getElementById('adSpeed').value = d.speed ?? '';
+    document.getElementById('adAccelerate').value = d.accelerate ?? '';
+    document.getElementById('adAspect').value = d.aspect || '16:9';
+    document.getElementById('adFit').value = d.fit || 'resize';
+    document.getElementById('adFps').value = d.fps || 30;
+    document.getElementById('adOutput').value = d.output || '';
+    document.getElementById('adOverlayTitle').value = d.overlay_title || '';
+    document.getElementById('adOverlaySubtitle').value = d.overlay_subtitle || '';
+
+    const mergedOverlay = Object.assign({}, adDefaults, d.overlay || {});
+    for (const [key, id] of Object.entries(AD_OVERLAY_FIELDS)){
+      const el = document.getElementById(id);
+      if (!el) continue;
+      let fallback = adDefaults[key];
+      if (key === 'position') fallback = adDefaults.position || 'bottom-center';
+      if (key === 'size') fallback = adDefaults.size || 'fit';
+      const value = _adPick(mergedOverlay[key], fallback);
+      el.value = value ?? '';
+    }
+
+    const savedImages = Array.isArray(d.images) ? d.images : [];
+    const savedDurations = Array.isArray(d.durations) ? d.durations : [];
+    adQueue = savedImages.map((raw, index) => {
+      const path = typeof raw === 'string' ? raw : String(raw && raw.path || '');
+      return {
+        path,
+        duration: savedDurations[index] != null ? String(savedDurations[index]) : '',
+      };
+    }).filter(item => item.path);
+    renderAdQueue();
+
+    document.getElementById('adImagesHint').textContent = data.ad_images_path
+      ? `Images from ${data.ad_images_path} (configure in ⚙ Config).`
+      : 'Images from the advertisement image folder.';
+    const hint = document.getElementById('adDraftHint');
+    if (hint){
+      if (d.updated_at){
+        hint.textContent = `Last attempt restored (saved ${new Date(d.updated_at * 1000).toLocaleString()}).`;
+      } else {
+        hint.textContent = 'Changes are autosaved on the server as a draft, so the page survives a server restart.';
+      }
+    }
+    if (data.last_output_exists){
+      showAdResult(d.last_output, data.last_voice_exists ? d.last_voice : '', '');
+    } else if (d.last_error){
+      showAdResult('', '', d.last_error);
+    } else {
+      const card = document.getElementById('adResultsCard');
+      if (card) card.style.display = 'none';
+    }
+    adReady = true;
+  }).catch(() => { adReady = true; });
+}
+
+function loadAdImages(){
+  const sel = document.getElementById('adImagePick');
+  const hint = document.getElementById('adImagesHint');
+  if (!sel) return Promise.resolve();
+  const prof = pageProfile();
+  const qs = prof ? '?profile=' + encodeURIComponent(prof) : '';
+  return fetch(`${API}/list-ad-images${qs}`).then(r => r.ok ? r.json() : null).then(data => {
+    if (!data) return;
+    if (data.error){
+      adImagesCache = [];
+      sel.innerHTML = `<option value="">${esc(data.error)}</option>`;
+      if (hint) hint.textContent = data.source_path ? `Folder: ${data.source_path}` : '';
+      renderAdQueue();
+      return;
+    }
+    adImagesCache = data.files || [];
+    sel.innerHTML = adImagesCache.length ? '' : '<option value="">— no images —</option>';
+    for (const file of adImagesCache){
+      const opt = document.createElement('option');
+      opt.value = file.path; opt.textContent = file.name;
+      sel.appendChild(opt);
+    }
+    if (hint) hint.textContent = `Images from ${data.source_path} (configure in ⚙ Config).`;
+    renderAdQueue();
+  }).catch(() => {});
+}
+
+function adAddImages(){
+  if (running) return;
+  const sel = document.getElementById('adImagePick');
+  const chosen = [...sel.selectedOptions].map(o => o.value).filter(Boolean);
+  for (const path of chosen){
+    if (!adQueue.some(item => item.path === path)){
+      adQueue.push({ path, duration: '' });
+    }
+  }
+  renderAdQueue();
+  scheduleAdSave();
+}
+
+function showAdResult(output, voice, error){
+  const card = document.getElementById('adResultsCard');
+  const box = document.getElementById('adResults');
+  const video = document.getElementById('adVideo');
+  const info = document.getElementById('adLastInfo');
+  if (!card || !box || !video) return;
+  const prof = pageProfile();
+  const rows = [];
+  if (output){
+    const name = output.split('/').pop();
+    rows.push(`<div class="result-row"><span>Advertisement</span>
+      <a download href="${API}/preview?scope=source&file=${encodeURIComponent(output)}&profile=${encodeURIComponent(prof)}">${esc(name)}</a></div>`);
+    video.src = `${API}/preview?scope=source&file=${encodeURIComponent(output)}&profile=${encodeURIComponent(prof)}`;
+    video.style.display = '';
+  } else {
+    video.pause();
+    video.removeAttribute('src');
+    video.style.display = 'none';
+  }
+  if (voice){
+    const vname = voice.split('/').pop();
+    rows.push(`<div class="result-row"><span>Voice track</span>
+      <a download href="${API}/preview?scope=ad&file=${encodeURIComponent(voice)}&profile=${encodeURIComponent(prof)}">${esc(vname)}</a></div>`);
+    rows.push(`<audio class="ad-voice-audio" controls preload="metadata" src="${API}/preview?scope=ad&file=${encodeURIComponent(voice)}&profile=${encodeURIComponent(prof)}"></audio>`);
+  }
+  box.innerHTML = rows.join('');
+  info.textContent = error ? `Last attempt failed: ${error}` : '';
+  card.style.display = (rows.length || error) ? 'block' : 'none';
+}
+
+async function startAd(){
+  if (running || !adReady) return;
+  const draft = collectAdDraft();
+  if (!draft.text){ setAdStatus('Enter the voice-over text', 'err'); return; }
+  if (!adQueue.length){ setAdStatus('Add at least one image', 'err'); return; }
+  const durInfo = _adQueueDurations();
+  if (durInfo.state === 'partial'){
+    setAdStatus('Fill a duration for every image or clear all duration fields for equal split', 'err');
+    return;
+  }
+  if (durInfo.state === 'invalid'){
+    setAdStatus('Every image duration must be a number greater than 0', 'err');
+    return;
+  }
+  const payload = {
+    text: draft.text,
+    engine: draft.engine,
+    voice: draft.voice,
+    language: draft.language,
+    speed: draft.speed,
+    accelerate: draft.accelerate,
+    images: draft.images,
+    durations: durInfo.durations,
+    aspect: draft.aspect,
+    fit: draft.fit,
+    fps: draft.fps,
+    overlay_title: draft.overlay_title,
+    overlay_subtitle: draft.overlay_subtitle,
+    overlay_position: draft.overlay.position || '',
+    overlay_font: draft.overlay.font || '',
+    overlay_size: draft.overlay.size || '',
+    overlay_fg: draft.overlay.fg || '',
+    overlay_bg: draft.overlay.bg || '',
+    overlay_effect: draft.overlay.effect || '',
+    overlay_style: draft.overlay.style || '',
+    overlay_band_size: draft.overlay.band_size,
+    overlay_size_pct: draft.overlay.size_pct,
+    overlay_offset: draft.overlay.offset,
+    output: draft.output,
+    profile: pageProfile(),
+  };
+  setAdStatus('Starting…', '');
+  setRunning(true);
+  document.getElementById('adSteps').innerHTML = '';
+  document.getElementById('adConsole').textContent = '';
+  document.getElementById('adJobPill').textContent = 'starting';
+  document.getElementById('adJobPill').className = 'pill';
+  const r = await fetch(`${API}/advertisement`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => null);
+  if (!r || !r.ok){
+    let detail = 'Could not start the advertisement build';
+    try { const err = await r.json(); detail = err.detail || detail; } catch {}
+    setRunning(false);
+    setAdStatus(detail, 'err');
+    return;
+  }
+  const data = await r.json();
+  currentAdJob = data.job_id;
+  setAdStatus(data.voice_cached ? 'Running (voice reused from cache)…' : 'Running (generating voice + slideshow)…', '');
+  scheduleAdPoll();
+}
+
+function renderAdSteps(data){
+  const box = document.getElementById('adSteps');
+  if (!box) return;
+  const steps = data.steps || [];
+  box.innerHTML = steps.map(s => `<div class="step ${esc(s.status)}">
+      <div class="icon">${STEP_ICON[s.status] || '•'}</div>
+      <div class="body">
+        <div class="name">${esc(s.name)}</div>
+        <div class="meta">${esc(s.status)}</div>
+      </div>
+    </div>`).join('');
+  document.getElementById('adConsole').textContent = steps
+    .filter(s => s.output)
+    .map(s => `── ${s.name} ──\n${s.output}`)
+    .join('\n\n');
+  const pill = document.getElementById('adJobPill');
+  pill.textContent = data.status || 'idle';
+  pill.className = 'pill' + (data.status === 'done' ? ' ok' : '');
+}
+
+async function pollAdStatus(){
+  if (!currentAdJob) return;
+  const r = await fetch(`${API}/status/${encodeURIComponent(currentAdJob)}`).catch(() => null);
+  if (!r || !r.ok){ scheduleAdPoll(); return; }
+  const data = await r.json();
+  renderAdSteps(data);
+  if (data.status === 'done' || data.status === 'error' || data.gone){
+    setRunning(false);
+    if (data.status === 'error'){
+      setAdStatus(data.error || 'Job failed', 'err');
+      showAdResult('', '', data.error || 'Job failed');
+    } else if (data.gone){
+      setAdStatus('Job is gone (server restarted)', 'err');
+    } else {
+      setAdStatus('Done', 'ok');
+      const files = data.files || {};
+      showAdResult(files.ad || '', files.ad_voice || '', '');
+    }
+    loadFiles();
+    return;
+  }
+  scheduleAdPoll();
+}
+
+function scheduleAdPoll(){
+  clearTimeout(adPollTimer);
+  adPollTimer = setTimeout(pollAdStatus, 1000);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   restoreUiState();
+  initTabs();
   reloadAll();
   document.getElementById('fileSelect').addEventListener('change', onFileSelected);
   document.getElementById('reloadBtn').addEventListener('click', loadFiles);
   document.getElementById('showAllFiles').addEventListener('change', () => { saveUiState(); loadFiles(); });
   document.getElementById('labProfile').addEventListener('change', () => {
     applyProfileTone();
-    loadConfig(true).then(() => Promise.all([loadFiles(), loadBackgrounds()]));
+    loadConfig(true).then(() => Promise.all([loadFiles(), loadBackgrounds(), loadAdState(true), loadAdImages()]));
   });
   document.getElementById('transcriptEngine').addEventListener('change', () => { updateEngineUi(); saveUiState(); });
   for (const id of ['removeSilence', 'extractSubtitles', 'extractJson', 'extractTxt', 'useModal', 'language', 'model', 'useDefaultSilence', 'silenceThreshold', 'silenceMinDuration']){
@@ -1128,6 +1745,46 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   renderQueue('merge');
   renderQueue('podcast');
+
+  // Advertisement builder
+  document.getElementById('adBuildBtn').addEventListener('click', startAd);
+  document.getElementById('adImageAdd').addEventListener('click', adAddImages);
+  document.getElementById('adImagePick').addEventListener('dblclick', adAddImages);
+  document.getElementById('adImageReload').addEventListener('click', loadAdImages);
+  document.getElementById('adImageReverse').addEventListener('click', () => {
+    if (running || adQueue.length < 2) return;
+    adQueue.reverse();
+    renderAdQueue();
+    scheduleAdSave();
+  });
+  const adQueueBox = document.getElementById('adImagesQueue');
+  adQueueBox.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    const index = parseInt(btn.dataset.i, 10);
+    const act = btn.dataset.act;
+    if (act === 'up' && index > 0){
+      [adQueue[index - 1], adQueue[index]] = [adQueue[index], adQueue[index - 1]];
+    } else if (act === 'down' && index < adQueue.length - 1){
+      [adQueue[index + 1], adQueue[index]] = [adQueue[index], adQueue[index + 1]];
+    } else if (act === 'remove'){
+      adQueue.splice(index, 1);
+    }
+    renderAdQueue();
+    scheduleAdSave();
+  });
+  adQueueBox.addEventListener('input', (ev) => {
+    const input = ev.target.closest('input.adDur');
+    if (!input) return;
+    const index = parseInt(input.dataset.i, 10);
+    if (adQueue[index]) adQueue[index].duration = input.value;
+    renderAdQueueHint();
+    scheduleAdSave();
+  });
+  document.querySelectorAll('#tab-ad input, #tab-ad select, #tab-ad textarea').forEach(el => {
+    el.addEventListener('input', scheduleAdSave);
+    el.addEventListener('change', scheduleAdSave);
+  });
 });
 </script>
 </body>
